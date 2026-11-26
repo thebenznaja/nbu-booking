@@ -3,13 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="google" content="notranslate">
   <title>NBU Library Booking</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='8' width='56' height='52' rx='10' fill='%230d6efd'/%3E%3Crect x='12' y='24' width='40' height='28' rx='4' fill='white'/%3E%3C/svg%3E">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
-  <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;700&family=Noto+Sans+SC:wght@400;700&display=swap" rel="stylesheet">
   <style>
-    body { font-family: 'Sarabun', sans-serif; background: #eef2f7; min-height: 100vh; }
+    body { font-family: 'Sarabun', 'Noto Sans SC', sans-serif; background: #eef2f7; min-height: 100vh; }
     .app { max-width: 440px; margin: 0 auto; }
     .card { border: none; border-radius: 1rem; box-shadow: 0 .5rem 2rem rgba(0,0,0,.08); }
     .verify-number { font-size: 3rem; font-weight: 700; letter-spacing: .5rem; color: #0d6efd; line-height: 1; }
@@ -18,10 +19,18 @@
     .detail-row span:first-child { color: #6c757d; white-space: nowrap; }
     .detail-row b { text-align: right; }
     .big-icon { font-size: 4rem; }
+    .lang-switch .btn { min-width: 3.2rem; }
   </style>
 </head>
-<body class="p-3">
+<body class="p-3" translate="no">
   <div class="app">
+    <div class="d-flex justify-content-end">
+      <div class="btn-group btn-group-sm lang-switch" role="group" aria-label="Language">
+        <button type="button" class="btn btn-outline-secondary" data-lang="th">ไทย</button>
+        <button type="button" class="btn btn-outline-secondary" data-lang="zh">中文</button>
+        <button type="button" class="btn btn-outline-secondary" data-lang="en">EN</button>
+      </div>
+    </div>
     <div class="text-center my-3">
       <h5 class="mb-0 fw-bold">BOOKING</h5>
       <small class="text-muted">NORTH BANGKOK UNIVERSITY LIBRARY</small>
@@ -50,6 +59,114 @@
     const getToken = () => store.get('nbu_token');
     const getName = () => store.get('nbu_name') || store.get('nbu_user') || '';
 
+    // ---------- ภาษา: ไทย / 中文 / English ----------
+    const I18N = {
+      th: {
+        loading: 'กำลังโหลด...', checkingQr: 'กำลังตรวจสอบ QR Code...', loadingForm: 'กำลังโหลดแบบฟอร์ม...',
+        qrExpiredTitle: 'QR Code หมดอายุหรือถูกใช้แล้ว', qrExpiredText: 'กด "สร้าง QR ใหม่" ที่หน้าจอคอมพิวเตอร์ แล้วสแกนอีกครั้ง',
+        loginFirst: 'เข้าสู่ระบบบนมือถือก่อน (ครั้งแรกเท่านั้น)', loginToBook: 'เข้าสู่ระบบเพื่อจองห้องนี้',
+        rememberNote: 'เครื่องนี้จะจำการเข้าสู่ระบบไว้ 30 วัน ครั้งต่อไปไม่ต้องกรอกรหัสอีก',
+        loginBtn: 'เข้าสู่ระบบ', checking: 'กำลังตรวจสอบ...', enterUserPass: 'กรุณากรอก Username และ Password', loginFailed: 'เข้าสู่ระบบไม่สำเร็จ',
+        computerLoginTitle: 'เข้าสู่ระบบบนคอมพิวเตอร์', verifyNumber: 'ตัวเลขยืนยัน', verifyMatch: 'ตรวจว่าตรงกับตัวเลขบนหน้าจอคอมพิวเตอร์',
+        signInAs: 'เข้าสู่ระบบในชื่อ', confirmComputer: 'ยืนยันเข้าสู่ระบบบนคอมพิวเตอร์', notMe: 'ไม่ใช่ฉัน / ยกเลิก',
+        safetyNote: 'ยืนยันเฉพาะเมื่อคุณสแกน QR จากคอมพิวเตอร์ที่คุณใช้อยู่เองเท่านั้น', expiresIn: 'หมดอายุใน {t} นาที',
+        expiredTitle: 'QR Code หมดอายุแล้ว', cancelledTitle: 'ยกเลิกแล้ว', cancelledText: 'คอมพิวเตอร์จะไม่เข้าสู่ระบบ',
+        confirming: 'กำลังยืนยัน...', computerDoneTitle: 'คอมพิวเตอร์เข้าสู่ระบบแล้ว', computerDoneText: 'กลับไปใช้งานที่หน้าจอคอมพิวเตอร์ได้เลย',
+        confirmFailed: 'ยืนยันไม่สำเร็จ', tryAgain: 'กรุณาลองใหม่',
+        bookTitle: 'จองห้อง', room: 'ห้อง', date: 'วันที่', time: 'เวลา', timeSuffix: ' น.',
+        people: 'จำนวนผู้ใช้งาน (คน)', purpose: 'วัตถุประสงค์การใช้งาน', selectPurpose: '-- เลือกวัตถุประสงค์ --', purposeText: 'ระบุวัตถุประสงค์',
+        remarks: 'หมายเหตุ', optional: '(ไม่บังคับ)',
+        arriveWarn: 'กรุณามาก่อนเวลาจอง หากไม่มาเกิน 15-30 นาที เจ้าหน้าที่ขอยกเลิกสิทธิ์โดยไม่แจ้งล่วงหน้า',
+        submitBook: 'ส่งคำขอจอง', sending: 'กำลังส่ง...', fillPeoplePurpose: 'กรุณากรอกจำนวนผู้ใช้งานและเลือกวัตถุประสงค์',
+        bookOkTitle: 'ส่งคำขอจองสำเร็จ', bookFailed: 'จองไม่สำเร็จ กรุณาลองใหม่',
+        invalidQrTitle: 'QR Code ไม่ถูกต้อง', invalidQrText: 'กรุณาสแกนจากตารางห้องอีกครั้ง',
+        roomNotFoundTitle: 'ไม่พบห้องนี้ในระบบ', roomNotFoundText: 'กรุณาสแกน QR จากหน้าจอคอมพิวเตอร์อีกครั้ง',
+        specialTitle: 'ห้องนี้จองผ่านมือถือไม่ได้', specialText: 'NBU Theater และ Smart Classroom กรุณาจองผ่านคอมพิวเตอร์หรือติดต่อบรรณารักษ์',
+        loggedInAs: 'เข้าสู่ระบบในชื่อ', logoutHere: 'ออกจากระบบบนเครื่องนี้', connectionError: 'เชื่อมต่อไม่สำเร็จ กรุณาลองใหม่'
+      },
+      zh: {
+        loading: '加载中...', checkingQr: '正在验证二维码...', loadingForm: '正在加载表单...',
+        qrExpiredTitle: '二维码已过期或已被使用', qrExpiredText: '请在电脑上点击"重新生成二维码"后再次扫描',
+        loginFirst: '请先在手机上登录（仅首次需要）', loginToBook: '登录以预约此房间',
+        rememberNote: '本设备将记住登录状态 30 天，下次无需再次输入密码',
+        loginBtn: '登录', checking: '正在验证...', enterUserPass: '请输入用户名和密码', loginFailed: '登录失败',
+        computerLoginTitle: '在电脑上登录', verifyNumber: '验证码', verifyMatch: '请确认与电脑屏幕上的数字一致',
+        signInAs: '登录账号', confirmComputer: '确认在电脑上登录', notMe: '不是我 / 取消',
+        safetyNote: '仅当您扫描的是自己正在使用的电脑上的二维码时才确认', expiresIn: '{t} 分钟后过期',
+        expiredTitle: '二维码已过期', cancelledTitle: '已取消', cancelledText: '电脑将不会登录',
+        confirming: '正在确认...', computerDoneTitle: '电脑已登录', computerDoneText: '请返回电脑继续使用',
+        confirmFailed: '确认失败', tryAgain: '请重试',
+        bookTitle: '预约房间', room: '房间', date: '日期', time: '时间', timeSuffix: '',
+        people: '使用人数', purpose: '使用目的', selectPurpose: '-- 请选择使用目的 --', purposeText: '请填写使用目的',
+        remarks: '备注', optional: '（选填）',
+        arriveWarn: '请提前到达。超过预约时间 15-30 分钟未到，工作人员将取消预约，恕不另行通知',
+        submitBook: '提交预约', sending: '正在提交...', fillPeoplePurpose: '请填写使用人数并选择使用目的',
+        bookOkTitle: '预约申请已提交', bookFailed: '预约失败，请重试',
+        invalidQrTitle: '二维码无效', invalidQrText: '请从房间状态表重新扫描',
+        roomNotFoundTitle: '系统中找不到此房间', roomNotFoundText: '请重新扫描电脑屏幕上的二维码',
+        specialTitle: '此房间不能通过手机预约', specialText: 'NBU Theater 和 Smart Classroom 请通过电脑预约或联系图书馆员',
+        loggedInAs: '当前登录', logoutHere: '在此设备上退出登录', connectionError: '连接失败，请重试'
+      },
+      en: {
+        loading: 'Loading...', checkingQr: 'Checking QR code...', loadingForm: 'Loading form...',
+        qrExpiredTitle: 'QR code expired or already used', qrExpiredText: 'Click "New QR code" on the computer and scan again',
+        loginFirst: 'Sign in on your phone first (first time only)', loginToBook: 'Sign in to book this room',
+        rememberNote: 'This device will remember you for 30 days — no password needed next time',
+        loginBtn: 'Sign in', checking: 'Checking...', enterUserPass: 'Please enter your username and password', loginFailed: 'Sign-in failed',
+        computerLoginTitle: 'Sign in on computer', verifyNumber: 'Verification number', verifyMatch: 'Make sure it matches the number on the computer screen',
+        signInAs: 'Signing in as', confirmComputer: 'Confirm sign-in on computer', notMe: 'Not me / Cancel',
+        safetyNote: 'Only confirm if you scanned the QR code from the computer you are using', expiresIn: 'Expires in {t} min',
+        expiredTitle: 'QR code expired', cancelledTitle: 'Cancelled', cancelledText: 'The computer will not be signed in',
+        confirming: 'Confirming...', computerDoneTitle: 'Computer signed in', computerDoneText: 'You can continue on the computer',
+        confirmFailed: 'Confirmation failed', tryAgain: 'Please try again',
+        bookTitle: 'Book a room', room: 'Room', date: 'Date', time: 'Time', timeSuffix: '',
+        people: 'Number of people', purpose: 'Purpose', selectPurpose: '-- Select purpose --', purposeText: 'Describe your purpose',
+        remarks: 'Remarks', optional: '(optional)',
+        arriveWarn: 'Please arrive on time. Bookings may be cancelled without notice if you are 15-30 minutes late',
+        submitBook: 'Submit booking', sending: 'Sending...', fillPeoplePurpose: 'Please enter the number of people and select a purpose',
+        bookOkTitle: 'Booking request sent', bookFailed: 'Booking failed, please try again',
+        invalidQrTitle: 'Invalid QR code', invalidQrText: 'Please scan again from the room table',
+        roomNotFoundTitle: 'Room not found', roomNotFoundText: 'Please scan the QR code on the computer again',
+        specialTitle: 'This room cannot be booked by phone', specialText: 'Please book NBU Theater and Smart Classroom on a computer or contact a librarian',
+        loggedInAs: 'Signed in as', logoutHere: 'Sign out on this device', connectionError: 'Connection failed, please try again'
+      }
+    };
+    // ชื่อวัตถุประสงค์ (ค่าที่บันทึกยังเป็นภาษาไทยตามชีต purpose)
+    const PURPOSE_I18N = {
+      'เรียน': { zh: '学习', en: 'Study' },
+      'ชมภาพยนตร์': { zh: '观看电影', en: 'Watch movie' },
+      'ประชุม': { zh: '会议', en: 'Meeting' },
+      'อ่านหนังสือสอบ/ติวข้อสอบ': { zh: '备考 / 辅导', en: 'Exam prep / Tutoring' },
+      'ถ่ายงาน': { zh: '拍摄', en: 'Shooting / Recording' },
+      'สัมมนา': { zh: '研讨会', en: 'Seminar' },
+      'อ่านหนังสือ': { zh: '阅读', en: 'Reading' },
+      'ทำงานกลุ่ม': { zh: '小组作业', en: 'Group work' },
+      'อื่นๆ': { zh: '其他', en: 'Others' }
+    };
+    function detectLang() {
+      const saved = store.get('nbu_lang');
+      if (saved && I18N[saved]) return saved;
+      const nav = (navigator.language || 'th').toLowerCase();
+      return nav.startsWith('zh') ? 'zh' : 'th'; // ค่าเริ่มต้นภาษาไทย (มือถือภาษาจีนเลือกจีนให้อัตโนมัติ) กดเปลี่ยนเองได้
+    }
+    let lang = detectLang();
+    const t = (k, vars) => { let s = (I18N[lang] && k in I18N[lang]) ? I18N[lang][k] : (k in I18N.th ? I18N.th[k] : k); if (vars) Object.keys(vars).forEach(v => { s = s.replace('{' + v + '}', vars[v]); }); return s; };
+    const purposeLabel = p => (lang !== 'th' && PURPOSE_I18N[p] && PURPOSE_I18N[p][lang]) || p;
+
+    function applyLangButtons() {
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : lang;
+      document.querySelectorAll('.lang-switch [data-lang]').forEach(b => {
+        const on = b.dataset.lang === lang;
+        b.classList.toggle('btn-secondary', on); b.classList.toggle('btn-outline-secondary', !on);
+      });
+    }
+    document.querySelectorAll('.lang-switch [data-lang]').forEach(b => b.addEventListener('click', () => {
+      if (b.dataset.lang === lang) return;
+      lang = b.dataset.lang; store.set('nbu_lang', lang); applyLangButtons();
+      if (typeof currentRender === 'function') currentRender(); // แสดงหน้าปัจจุบันใหม่ในภาษาที่เลือก
+    }));
+    let currentRender = null;
+
     function esc(s) {
       return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
@@ -65,7 +182,7 @@
     function renderAccountBar() {
       const bar = document.getElementById('account-bar');
       if (!getToken()) { bar.innerHTML = ''; return; }
-      bar.innerHTML = `<i class="bi bi-person-check"></i> เข้าสู่ระบบในชื่อ <b>${esc(getName())}</b> · <a href="#" id="logout-link">ออกจากระบบบนเครื่องนี้</a>`;
+      bar.innerHTML = `<i class="bi bi-person-check"></i> ${esc(t('loggedInAs'))} <b>${esc(getName())}</b> · <a href="#" id="logout-link">${esc(t('logoutHere'))}</a>`;
       document.getElementById('logout-link').onclick = async e => {
         e.preventDefault();
         try { await api('logout'); } catch (err) {}
@@ -76,26 +193,28 @@
     }
 
     function show(html) { clearInterval(expireTimer); view.innerHTML = html; }
-
     function showLoading(text) {
-      show(`<div class="text-center py-5"><div class="spinner-border text-primary"></div><p class="mt-3 text-muted mb-0">${esc(text || 'กำลังโหลด...')}</p></div>`);
+      show(`<div class="text-center py-5"><div class="spinner-border text-primary"></div><p class="mt-3 text-muted mb-0">${esc(text || t('loading'))}</p></div>`);
     }
-
-    function showResult(ok, title, text) {
+    function showResult(ok, title, textHtml) {
+      currentRender = () => showResult(ok, title, textHtml);
       show(`<div class="text-center py-4">
         <i class="bi ${ok ? 'bi-check-circle-fill text-success' : 'bi-x-circle-fill text-danger'} big-icon"></i>
         <h5 class="fw-bold mt-3">${esc(title)}</h5>
-        <p class="text-muted mb-0">${text || ''}</p></div>`);
+        <p class="text-muted mb-0">${textHtml || ''}</p></div>`);
     }
 
-    function thaiDate(iso) {
+    function formatDate(iso) {
       const d = new Date(iso + 'T00:00:00');
-      return isNaN(d) ? iso : d.toLocaleDateString('th-TH-u-ca-buddhist', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+      if (isNaN(d)) return iso;
+      const loc = lang === 'th' ? 'th-TH-u-ca-buddhist' : lang === 'zh' ? 'zh-CN' : 'en-GB';
+      return d.toLocaleDateString(loc, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
     }
 
     // ---------- login บนมือถือ (ครั้งแรกเท่านั้น) ----------
-    function showLogin(contextHtml, onDone) {
-      show(`${contextHtml || ''}
+    function showLogin(contextHtmlFn, onDone) {
+      currentRender = () => showLogin(contextHtmlFn, onDone);
+      show(`${contextHtmlFn()}
         <form id="login-form" novalidate>
           <div class="form-floating mb-3"><input type="text" class="form-control" id="u" placeholder="Username" autocomplete="username" autocapitalize="none" required><label for="u">Username</label></div>
           <div class="form-floating mb-3 position-relative">
@@ -103,8 +222,8 @@
             <i class="bi bi-eye-slash" id="toggle-p" style="position:absolute;right:15px;top:50%;transform:translateY(-50%);cursor:pointer;z-index:5"></i>
           </div>
           <div class="alert alert-danger py-2 small d-none" id="err"></div>
-          <button class="btn btn-primary w-100 py-2" id="login-btn"><i class="bi bi-box-arrow-in-right me-1"></i> เข้าสู่ระบบ</button>
-          <p class="small text-muted text-center mt-2 mb-0">เครื่องนี้จะจำการเข้าสู่ระบบไว้ 30 วัน ครั้งต่อไปไม่ต้องกรอกรหัสอีก</p>
+          <button class="btn btn-primary w-100 py-2" id="login-btn"><i class="bi bi-box-arrow-in-right me-1"></i> ${esc(t('loginBtn'))}</button>
+          <p class="small text-muted text-center mt-2 mb-0">${esc(t('rememberNote'))}</p>
         </form>`);
       document.getElementById('toggle-p').onclick = function () {
         const p = document.getElementById('p'); const s = p.type === 'password';
@@ -114,11 +233,11 @@
         e.preventDefault();
         const u = document.getElementById('u').value.trim(), p = document.getElementById('p').value;
         const err = document.getElementById('err'), btn = document.getElementById('login-btn');
-        if (!u || !p) { err.textContent = 'กรุณากรอก Username และ Password'; err.classList.remove('d-none'); return; }
-        btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> กำลังตรวจสอบ...';
+        if (!u || !p) { err.textContent = t('enterUserPass'); err.classList.remove('d-none'); return; }
+        btn.disabled = true; btn.innerHTML = `<span class="spinner-border spinner-border-sm"></span> ${esc(t('checking'))}`;
         try {
           const r = await api('login', { username: u, password: p });
-          if (r.status !== 'success') throw new Error(r.message || 'เข้าสู่ระบบไม่สำเร็จ');
+          if (r.status !== 'success') throw new Error(r.message || t('loginFailed'));
           store.set('nbu_token', r.token); store.set('nbu_user', r.username);
           try { const me = await api('whoami'); if (me.status === 'success') store.set('nbu_name', me.fullName || r.username); } catch (x) {}
           renderAccountBar();
@@ -126,109 +245,139 @@
         } catch (x) {
           err.textContent = x.message; err.classList.remove('d-none');
           document.getElementById('p').value = '';
-          btn.disabled = false; btn.innerHTML = '<i class="bi bi-box-arrow-in-right me-1"></i> เข้าสู่ระบบ';
+          btn.disabled = false; btn.innerHTML = `<i class="bi bi-box-arrow-in-right me-1"></i> ${esc(t('loginBtn'))}`;
         }
       };
     }
 
     // ---------- 1) สแกนเพื่อ login บนคอมพิวเตอร์ ----------
     async function flowComputerLogin(code) {
-      showLoading('กำลังตรวจสอบ QR Code...');
+      currentRender = () => flowComputerLogin(code);
+      showLoading(t('checkingQr'));
       let info;
       try { info = await api('qr_open', { code }); } catch (e) { info = null; }
-      if (!info || info.status !== 'ok') return showResult(false, 'QR Code หมดอายุหรือถูกใช้แล้ว', 'กด "สร้าง QR ใหม่" ที่หน้าจอคอมพิวเตอร์ แล้วสแกนอีกครั้ง');
+      if (!info || info.status !== 'ok') return showResult(false, t('qrExpiredTitle'), esc(t('qrExpiredText')));
 
-      const header = `<h5 class="text-center fw-bold mb-1"><i class="bi bi-pc-display me-1"></i> เข้าสู่ระบบบนคอมพิวเตอร์</h5>
+      const header = () => `<h5 class="text-center fw-bold mb-1"><i class="bi bi-pc-display me-1"></i> ${esc(t('computerLoginTitle'))}</h5>
         <div class="text-center border rounded-3 py-3 my-3 bg-light">
-          <div class="small text-muted mb-1">ตัวเลขยืนยัน</div><div class="verify-number">${esc(info.verify)}</div>
-          <div class="small text-muted mt-1">ตรวจว่าตรงกับตัวเลขบนหน้าจอคอมพิวเตอร์</div></div>`;
+          <div class="small text-muted mb-1">${esc(t('verifyNumber'))}</div><div class="verify-number">${esc(info.verify)}</div>
+          <div class="small text-muted mt-1">${esc(t('verifyMatch'))}</div></div>`;
       const expiresAt = Date.now() + info.expiresInSec * 1000;
       const startTimer = () => {
         const el = document.getElementById('timer');
-        expireTimer = setInterval(() => {
+        const tick = () => {
           const s = Math.max(0, Math.round((expiresAt - Date.now()) / 1000));
-          if (el) el.textContent = `หมดอายุใน ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} นาที`;
-          if (s <= 0) showResult(false, 'QR Code หมดอายุแล้ว', 'กด "สร้าง QR ใหม่" ที่หน้าจอคอมพิวเตอร์');
-        }, 1000);
+          if (el) el.textContent = t('expiresIn', { t: `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` });
+          if (s <= 0) showResult(false, t('expiredTitle'), esc(t('qrExpiredText')));
+        };
+        tick(); expireTimer = setInterval(tick, 1000);
       };
 
       const confirmStep = () => {
-        show(`${header}
-          <p class="text-center mb-3">เข้าสู่ระบบในชื่อ <b>${esc(getName())}</b></p>
-          <button class="btn btn-primary w-100 py-2" id="ok"><i class="bi bi-check2-circle me-1"></i> ยืนยันเข้าสู่ระบบบนคอมพิวเตอร์</button>
-          <button class="btn btn-link w-100 text-danger mt-1" id="no">ไม่ใช่ฉัน / ยกเลิก</button>
+        currentRender = confirmStep;
+        show(`${header()}
+          <p class="text-center mb-3">${esc(t('signInAs'))} <b>${esc(getName())}</b></p>
+          <button class="btn btn-primary w-100 py-2" id="ok"><i class="bi bi-check2-circle me-1"></i> ${esc(t('confirmComputer'))}</button>
+          <button class="btn btn-link w-100 text-danger mt-1" id="no">${esc(t('notMe'))}</button>
           <p class="small text-muted text-center mb-0" id="timer"></p>
-          <p class="small text-muted text-center mb-0 mt-2"><i class="bi bi-shield-lock"></i> ยืนยันเฉพาะเมื่อคุณสแกน QR จากคอมพิวเตอร์ที่คุณใช้อยู่เองเท่านั้น</p>`);
+          <p class="small text-muted text-center mb-0 mt-2"><i class="bi bi-shield-lock"></i> ${esc(t('safetyNote'))}</p>`);
         startTimer();
-        document.getElementById('no').onclick = async () => { try { await api('qr_cancel', { code }); } catch (e) {} showResult(false, 'ยกเลิกแล้ว', 'คอมพิวเตอร์จะไม่เข้าสู่ระบบ'); };
+        document.getElementById('no').onclick = async () => { try { await api('qr_cancel', { code }); } catch (e) {} showResult(false, t('cancelledTitle'), esc(t('cancelledText'))); };
         document.getElementById('ok').onclick = async () => {
-          showLoading('กำลังยืนยัน...');
+          showLoading(t('confirming'));
           const r = await api('qr_approve_token', { code }).catch(() => null);
-          if (r && r.status === 'success') return showResult(true, 'คอมพิวเตอร์เข้าสู่ระบบแล้ว', 'กลับไปใช้งานที่หน้าจอคอมพิวเตอร์ได้เลย');
+          if (r && r.status === 'success') return showResult(true, t('computerDoneTitle'), esc(t('computerDoneText')));
           if (r && r.code === 'SESSION_EXPIRED') return showLogin(header, confirmStep);
-          showResult(false, 'ยืนยันไม่สำเร็จ', esc((r && r.message) || 'กรุณาลองใหม่'));
+          showResult(false, t('confirmFailed'), esc((r && r.message) || t('tryAgain')));
         };
       };
 
       if (getToken()) confirmStep();
-      else { showLogin(header + '<p class="small text-center text-muted">เข้าสู่ระบบบนมือถือก่อน (ครั้งแรกเท่านั้น)</p>', confirmStep); }
+      else showLogin(() => header() + `<p class="small text-center text-muted">${esc(t('loginFirst'))}</p>`, confirmStep);
     }
 
     // ---------- 2) สแกนเพื่อจองห้องและช่วงเวลาที่เลือก ----------
-    async function flowBook(b) {
-      const valid = b.room && /^\d{4}-\d{2}-\d{2}$/.test(b.date) && /^\d{1,2}:\d{2}$/.test(b.start) && /^\d{1,2}:\d{2}$/.test(b.end);
-      if (!valid) return showResult(false, 'QR Code ไม่ถูกต้อง', 'กรุณาสแกนจากตารางห้องอีกครั้ง');
-      if (SPECIAL_ROOMS.includes(b.room)) return showResult(false, 'ห้องนี้จองผ่านมือถือไม่ได้', 'NBU Theater และ Smart Classroom กรุณาจองผ่านคอมพิวเตอร์หรือติดต่อบรรณารักษ์');
+    function b64urlDecode(s) {
+      try {
+        let b = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+        while (b.length % 4) b += '=';
+        return decodeURIComponent(Array.prototype.map.call(atob(b), c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join(''));
+      } catch (e) { return ''; }
+    }
+    function readBookingParams() {
+      if (params.get('r')) { // รูปแบบใหม่: ใช้แค่ตัวอักษร/ตัวเลข ไม่มีช่องว่าง (แอปสแกนไม่ตีความผิด)
+        const d = params.get('d') || '', s = params.get('s') || '', e = params.get('e') || '';
+        return {
+          room: b64urlDecode(params.get('r')),
+          date: /^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : '',
+          start: /^\d{4}$/.test(s) ? `${s.slice(0, 2)}:${s.slice(2)}` : '',
+          end: /^\d{4}$/.test(e) ? `${e.slice(0, 2)}:${e.slice(2)}` : ''
+        };
+      }
+      return { room: params.get('room') || '', date: params.get('date') || '', start: params.get('start') || '', end: params.get('end') || '' };
+    }
 
-      const summary = `<h5 class="text-center fw-bold mb-3"><i class="bi bi-calendar-plus me-1"></i> จองห้อง</h5>
+    async function flowBook(b) {
+      currentRender = () => flowBook(b);
+      const valid = b.room && /^\d{4}-\d{2}-\d{2}$/.test(b.date) && /^\d{1,2}:\d{2}$/.test(b.start) && /^\d{1,2}:\d{2}$/.test(b.end);
+      if (!valid) return showResult(false, t('invalidQrTitle'), esc(t('invalidQrText')));
+      if (SPECIAL_ROOMS.includes(b.room)) return showResult(false, t('specialTitle'), esc(t('specialText')));
+
+      showLoading(t('loadingForm'));
+      let info = null;
+      try { info = await api('get_book_info'); } catch (e) {}
+      if (!info || info.status !== 'success') return showResult(false, t('connectionError'), '');
+      const room = (info.rooms || []).find(r => r === b.room) || (info.rooms || []).find(r => r.replace(/\s+/g, ' ').trim().toLowerCase() === b.room.replace(/\s+/g, ' ').trim().toLowerCase());
+      if (!room) return showResult(false, t('roomNotFoundTitle'), esc(t('roomNotFoundText')));
+      const purposes = (info.purposes || {})[room] || []; // ตัวเลือกวัตถุประสงค์ของห้องนี้ (ตรงกับหน้าจองบนคอม)
+
+      const summary = () => `<h5 class="text-center fw-bold mb-3"><i class="bi bi-calendar-plus me-1"></i> ${esc(t('bookTitle'))}</h5>
         <div class="border rounded-3 px-3 py-1 mb-3 bg-light">
-          <div class="detail-row"><span>ห้อง</span><b>${esc(b.room)}</b></div>
-          <div class="detail-row"><span>วันที่</span><b>${esc(thaiDate(b.date))}</b></div>
-          <div class="detail-row"><span>เวลา</span><b>${esc(b.start)} - ${esc(b.end)} น.</b></div>
+          <div class="detail-row"><span>${esc(t('room'))}</span><b>${esc(room)}</b></div>
+          <div class="detail-row"><span>${esc(t('date'))}</span><b>${esc(formatDate(b.date))}</b></div>
+          <div class="detail-row"><span>${esc(t('time'))}</span><b>${esc(b.start)} - ${esc(b.end)}${esc(t('timeSuffix'))}</b></div>
         </div>`;
 
-      const bookStep = async () => {
-        showLoading('กำลังโหลดแบบฟอร์ม...');
-        let purposes = [];
-        try { const r = await api('get_purposes'); purposes = (r.data || {})[b.room] || []; } catch (e) {}
+      const bookStep = (keep) => {
+        currentRender = () => bookStep(readForm());
+        const v = keep || {};
         const purposeInput = purposes.length
-          ? `<select class="form-select" id="purpose" required><option value="" disabled selected>-- เลือกวัตถุประสงค์ --</option>${purposes.map(p => `<option>${esc(p)}</option>`).join('')}</select>`
-          : `<textarea class="form-control" id="purpose" rows="2" required></textarea>`;
-        show(`${summary}
+          ? `<select class="form-select" id="purpose" required><option value="" disabled ${v.purpose ? '' : 'selected'}>${esc(t('selectPurpose'))}</option>${purposes.map(p => `<option value="${esc(p)}" ${v.purpose === p ? 'selected' : ''}>${esc(purposeLabel(p))}</option>`).join('')}</select>`
+          : `<textarea class="form-control" id="purpose" rows="2" required placeholder="${esc(t('purposeText'))}">${esc(v.purpose || '')}</textarea>`;
+        show(`${summary()}
           <form id="book-form" novalidate>
-            <div class="mb-3"><label class="form-label" for="people">จำนวนผู้ใช้งาน (คน)</label><input type="number" inputmode="numeric" class="form-control" id="people" min="1" value="1" required></div>
-            <div class="mb-3"><label class="form-label" for="purpose">วัตถุประสงค์การใช้งาน</label>${purposeInput}</div>
-            <div class="mb-3"><label class="form-label" for="remarks">หมายเหตุ</label><textarea class="form-control" id="remarks" rows="2" placeholder="(ไม่บังคับ)"></textarea></div>
-            <div class="alert alert-warning p-2 small"><i class="bi bi-exclamation-triangle-fill me-1"></i> กรุณามาก่อนเวลาจอง หากไม่มาเกิน 15-30 นาที เจ้าหน้าที่ขอยกเลิกสิทธิ์โดยไม่แจ้งล่วงหน้า</div>
+            <div class="mb-3"><label class="form-label" for="people">${esc(t('people'))}</label><input type="number" inputmode="numeric" class="form-control" id="people" min="1" value="${esc(v.people || 1)}" required></div>
+            <div class="mb-3"><label class="form-label" for="purpose">${esc(t('purpose'))}</label>${purposeInput}</div>
+            <div class="mb-3"><label class="form-label" for="remarks">${esc(t('remarks'))}</label><textarea class="form-control" id="remarks" rows="2" placeholder="${esc(t('optional'))}">${esc(v.remarks || '')}</textarea></div>
+            <div class="alert alert-warning p-2 small"><i class="bi bi-exclamation-triangle-fill me-1"></i> ${esc(t('arriveWarn'))}</div>
             <div class="alert alert-danger py-2 small d-none" id="err"></div>
-            <button class="btn btn-primary w-100 py-2" id="book-btn"><i class="bi bi-send me-1"></i> ส่งคำขอจอง</button>
+            <button class="btn btn-primary w-100 py-2" id="book-btn"><i class="bi bi-send me-1"></i> ${esc(t('submitBook'))}</button>
           </form>`);
         document.getElementById('book-form').onsubmit = async e => {
           e.preventDefault();
-          const people = parseInt(document.getElementById('people').value, 10);
-          const purpose = document.getElementById('purpose').value.trim();
+          const f = readForm();
+          const people = parseInt(f.people, 10);
           const err = document.getElementById('err'), btn = document.getElementById('book-btn');
-          if (!(people >= 1) || !purpose) { err.textContent = 'กรุณากรอกจำนวนผู้ใช้งานและวัตถุประสงค์'; err.classList.remove('d-none'); return; }
-          btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> กำลังส่ง...';
+          if (!(people >= 1) || !f.purpose) { err.textContent = t('fillPeoplePurpose'); err.classList.remove('d-none'); return; }
+          btn.disabled = true; btn.innerHTML = `<span class="spinner-border spinner-border-sm"></span> ${esc(t('sending'))}`;
           const r = await api('book_room', { data: {
-            room: b.room, date: b.date, startTime: b.start, endTime: b.end,
-            numberOfPeople: people, purpose, remarks: document.getElementById('remarks').value.trim()
+            room: room, date: b.date, startTime: b.start, endTime: b.end,
+            numberOfPeople: people, purpose: f.purpose, remarks: f.remarks
           } }).catch(() => null);
-          if (r && r.status === 'success') return showResult(true, 'ส่งคำขอจองสำเร็จ', `${esc(b.room)}<br>${esc(thaiDate(b.date))}<br>${esc(b.start)} - ${esc(b.end)} น.<br><br>${esc(r.message || '')}`);
-          if (r && r.code === 'SESSION_EXPIRED') return showLogin(summary, bookStep);
-          err.textContent = (r && r.message) || 'จองไม่สำเร็จ กรุณาลองใหม่'; err.classList.remove('d-none');
-          btn.disabled = false; btn.innerHTML = '<i class="bi bi-send me-1"></i> ส่งคำขอจอง';
+          if (r && r.status === 'success') return showResult(true, t('bookOkTitle'), `${esc(room)}<br>${esc(formatDate(b.date))}<br>${esc(b.start)} - ${esc(b.end)}${esc(t('timeSuffix'))}<br><br>${esc(r.message || '')}`);
+          if (r && r.code === 'SESSION_EXPIRED') return showLogin(() => summary(), () => bookStep(f));
+          err.textContent = (r && r.message) || t('bookFailed'); err.classList.remove('d-none');
+          btn.disabled = false; btn.innerHTML = `<i class="bi bi-send me-1"></i> ${esc(t('submitBook'))}`;
         };
       };
+      const readForm = () => ({
+        people: (document.getElementById('people') || {}).value,
+        purpose: ((document.getElementById('purpose') || {}).value || '').trim(),
+        remarks: ((document.getElementById('remarks') || {}).value || '').trim()
+      });
 
       if (getToken()) bookStep();
-      else showLogin(summary + '<p class="small text-center text-muted">เข้าสู่ระบบเพื่อจองห้องนี้</p>', bookStep);
-    }
-
-    function flowHome() {
-      showResult(true, getToken() ? 'พร้อมใช้งาน' : 'สแกน QR Code จากหน้าจอคอมพิวเตอร์',
-        'สแกน QR เพื่อเข้าสู่ระบบบนคอมพิวเตอร์ หรือสแกน QR จากตารางห้องเพื่อจองห้อง' +
-        '<hr class="my-4"><a href="admin-console.html" class="btn btn-outline-secondary btn-sm"><i class="bi bi-shield-lock me-1"></i> สำหรับเจ้าหน้าที่: Admin Console</a>');
+      else showLogin(() => summary() + `<p class="small text-center text-muted">${esc(t('loginToBook'))}</p>`, () => bookStep());
     }
 
     // ---------- 3) หน้าหลัก (เปิดลิงก์นี้ตรง ๆ): แสดงหน้าระบบจองห้องเต็มจอ ----------
@@ -256,11 +405,14 @@
     }
 
     function start() {
+      applyLangButtons();
       const a = params.get('a');
       if (a === 'login') { renderAccountBar(); return flowComputerLogin((params.get('c') || '').toUpperCase()); }
-      if (a === 'book') { renderAccountBar(); return flowBook({ room: params.get('room') || '', date: params.get('date') || '', start: params.get('start') || '', end: params.get('end') || '' }); }
+      if (a === 'book') { renderAccountBar(); return flowBook(readBookingParams()); }
       flowPortal();
     }
+    const _renderAccountBar = renderAccountBar;
+    document.querySelectorAll('.lang-switch [data-lang]').forEach(b => b.addEventListener('click', () => _renderAccountBar()));
     start();
   </script>
 </body>
