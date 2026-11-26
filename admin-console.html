@@ -178,6 +178,11 @@
 
     (async function start() {
       drawFavicon(0);
+      const fromLogin = /[#&]token=([^&]+)/.exec(location.hash);
+      if (fromLogin) {
+        store.set(TOKEN_KEY, decodeURIComponent(fromLogin[1]));
+        history.replaceState(null, '', location.pathname + location.search); // ลบ token ออกจากแถบที่อยู่
+      }
       const token = store.get(TOKEN_KEY);
       if (!token) return showLogin();
       try {
