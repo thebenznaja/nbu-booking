@@ -24,6 +24,16 @@
       <small class="text-muted">หน้าผู้ดูแลระบบ พร้อมแจ้งเตือนการจองใหม่บนแท็บ</small>
     </div>
     <div class="card"><div class="card-body p-4">
+      <div id="qr-section" class="text-center">
+        <p class="small text-muted mb-2"><i class="bi bi-qr-code-scan me-1"></i> สแกนด้วยมือถือเพื่อเข้าสู่ระบบ (กล้องมือถือ / Google Lens)</p>
+        <div id="qr-box" class="d-inline-block p-2 bg-white border rounded" style="min-width:236px;min-height:236px"></div>
+        <div class="mt-2" id="qr-verify-box"><span class="small text-muted">ตัวเลขยืนยัน</span>
+          <div id="qr-verify" class="fw-bold text-primary" style="font-size:2rem;letter-spacing:.4rem;line-height:1.1"></div></div>
+        <div id="qr-status" class="small fw-bold mt-1"></div>
+        <div id="qr-timer" class="small text-muted"></div>
+        <button type="button" id="qr-refresh" class="btn btn-outline-primary btn-sm mt-2 d-none">สร้าง QR ใหม่</button>
+        <div class="d-flex align-items-center my-3 text-muted small"><hr class="flex-grow-1"><span class="mx-2">หรือใช้ Username / Password</span><hr class="flex-grow-1"></div>
+      </div>
       <form id="login-form" novalidate>
         <div class="form-floating mb-3"><input type="text" class="form-control" id="u" placeholder="Username" autocomplete="username" required><label for="u">Username</label></div>
         <div class="form-floating mb-3"><input type="password" class="form-control" id="p" placeholder="Password" autocomplete="current-password" required><label for="p">Password</label></div>
@@ -38,6 +48,7 @@
   <iframe id="app-frame" title="NBU Admin Dashboard" allow="autoplay; clipboard-write"></iframe>
   <button type="button" class="btn btn-warning btn-sm rounded-pill" id="notify-pill"><i class="bi bi-bell-fill me-1"></i> เปิดการแจ้งเตือนบนเดสก์ท็อป</button>
 
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
   <script>
     // =====================================================================
     // ตั้งค่า: URL ของเว็บแอป Apps Script (ใช้ค่าเดียวกับในหน้ามือถือ index.html)
@@ -139,6 +150,7 @@
 
     // ---------------- เข้าสู่ระบบ / เปิดหน้า admin ----------------
     function openAdmin(token) {
+      stopQr();
       document.getElementById('login-box').style.display = 'none';
       document.getElementById('loading').style.display = 'none';
       const frame = document.getElementById('app-frame');
@@ -148,9 +160,66 @@
       setupNotifyPill();
     }
 
+    // ---------------- QR login (สแกนด้วยมือถือ แล้วหน้านี้เข้าสู่ระบบเอง) ----------------
+    let qr = null, qrPoll = null, qrTick = null, qrBusy = false;
+    function stopQr() { clearInterval(qrPoll); clearInterval(qrTick); qrPoll = qrTick = null; qr = null; }
+    function qrStatus(text, cls) { const el = document.getElementById('qr-status'); el.className = 'small fw-bold mt-1 ' + (cls || ''); el.textContent = text; }
+    function qrExpired(text) {
+      stopQr();
+      document.getElementById('qr-box').innerHTML = '<div class="text-muted p-5"><i class="bi bi-clock-history fs-1"></i></div>';
+      document.getElementById('qr-verify').textContent = '';
+      document.getElementById('qr-timer').textContent = '';
+      qrStatus(text || 'QR Code หมดอายุแล้ว', 'text-danger');
+      document.getElementById('qr-refresh').classList.remove('d-none');
+    }
+    async function startQr() {
+      stopQr();
+      const box = document.getElementById('qr-box');
+      if (typeof QRCode === 'undefined') { document.getElementById('qr-section').style.display = 'none'; return; }
+      document.getElementById('qr-refresh').classList.add('d-none');
+      box.innerHTML = '<div class="spinner-border text-primary my-5"></div>';
+      qrStatus('');
+      let r;
+      try { r = await api('qr_create'); } catch (e) { r = null; }
+      if (!r || !r.code) return qrExpired('สร้าง QR ไม่สำเร็จ');
+      qr = r; box.innerHTML = '';
+      new QRCode(box, { text: r.qrUrl, width: 220, height: 220, correctLevel: QRCode.CorrectLevel.M });
+      document.getElementById('qr-verify').textContent = r.verify;
+      qrStatus('รอการสแกน...', 'text-primary');
+      const expiresAt = Date.now() + r.expiresInSec * 1000;
+      qrTick = setInterval(() => {
+        const s = Math.max(0, Math.round((expiresAt - Date.now()) / 1000));
+        document.getElementById('qr-timer').textContent = `หมดอายุใน ${s} วินาที`;
+        if (s <= 0) qrExpired();
+      }, 1000);
+      qrPoll = setInterval(pollQr, 2000);
+    }
+    async function pollQr() {
+      if (!qr || qrBusy) return;
+      qrBusy = true; const cur = qr;
+      let r = null;
+      try { r = await api('qr_poll', { code: cur.code, pollKey: cur.pollKey }); } catch (e) {}
+      qrBusy = false;
+      if (qr !== cur || !r) return;
+      if (r.status === 'scanned') qrStatus('📱 เปิดบนมือถือแล้ว กรุณายืนยันบนมือถือ', 'text-warning');
+      else if (r.status === 'cancelled') qrExpired('ยกเลิกการเข้าสู่ระบบแล้ว');
+      else if (r.status === 'expired') qrExpired();
+      else if (r.status === 'success') {
+        stopQr();
+        if (!/^admin/.test(r.userType || '')) {
+          store.set(TOKEN_KEY, r.token); await api('logout').catch(() => {}); store.del(TOKEN_KEY);
+          return qrExpired('บัญชีนี้ไม่ใช่ผู้ดูแลระบบ');
+        }
+        store.set(TOKEN_KEY, r.token);
+        openAdmin(r.token);
+      }
+    }
+    document.getElementById('qr-refresh').onclick = startQr;
+
     function showLogin(message) {
       document.getElementById('loading').style.display = 'none';
       document.getElementById('login-box').style.display = 'block';
+      startQr();
       if (message) { const err = document.getElementById('err'); err.textContent = message; err.classList.remove('d-none'); }
     }
 
