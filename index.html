@@ -307,7 +307,9 @@
     function readBookingParams() {
       if (params.get('r')) { // รูปแบบใหม่: ใช้แค่ตัวอักษร/ตัวเลข ไม่มีช่องว่าง (แอปสแกนไม่ตีความผิด)
         const d = params.get('d') || '', s = params.get('s') || '', e = params.get('e') || '';
+        const w = (params.get('w') || '').toUpperCase();
         return {
+          watch: /^[A-Z2-9]{8}$/.test(w) ? w : '',
           room: b64urlDecode(params.get('r')),
           date: /^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : '',
           start: /^\d{4}$/.test(s) ? `${s.slice(0, 2)}:${s.slice(2)}` : '',
@@ -363,7 +365,7 @@
           const r = await api('book_room', { data: {
             room: room, date: b.date, startTime: b.start, endTime: b.end,
             numberOfPeople: people, purpose: f.purpose, remarks: f.remarks
-          } }).catch(() => null);
+          }, watch: b.watch || '' }).catch(() => null);
           if (r && r.status === 'success') return showResult(true, t('bookOkTitle'), `${esc(room)}<br>${esc(formatDate(b.date))}<br>${esc(b.start)} - ${esc(b.end)}${esc(t('timeSuffix'))}<br><br>${esc(r.message || '')}`);
           if (r && r.code === 'SESSION_EXPIRED') return showLogin(() => summary(), () => bookStep(f));
           err.textContent = (r && r.message) || t('bookFailed'); err.classList.remove('d-none');
