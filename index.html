@@ -82,6 +82,10 @@
         invalidQrTitle: 'QR Code ไม่ถูกต้อง', invalidQrText: 'กรุณาสแกนจากตารางห้องอีกครั้ง',
         roomNotFoundTitle: 'ไม่พบห้องนี้ในระบบ', roomNotFoundText: 'กรุณาสแกน QR จากหน้าจอคอมพิวเตอร์อีกครั้ง',
         specialTitle: 'ห้องนี้จองผ่านมือถือไม่ได้', specialText: 'NBU Theater และ Smart Classroom กรุณาจองผ่านคอมพิวเตอร์หรือติดต่อบรรณารักษ์',
+        startTime: 'เวลาเริ่ม', endTime: 'เวลาสิ้นสุด', freeSlots: 'เวลาว่าง', noFreeSlots: 'ห้องนี้ไม่มีเวลาว่างในวันนี้',
+        maxNote: 'จองได้ครั้งละไม่เกิน {d} · เวลาสิ้นสุดคำนวณให้อัตโนมัติ (แก้ไขได้)', errEndBeforeStart: 'เวลาสิ้นสุดต้องอยู่หลังเวลาเริ่ม',
+        errTooLong: 'จองได้ครั้งละไม่เกิน {d}', errOutsideSlot: 'ช่วงเวลานี้ไม่ว่าง (เวลาว่าง: {slots})', errPast: 'เวลาเริ่มผ่านไปแล้ว',
+        h2: '2 ชั่วโมง', h230: '2 ชั่วโมง 30 นาที', loadingSlots: 'กำลังโหลดเวลาว่าง...',
         loggedInAs: 'เข้าสู่ระบบในชื่อ', logoutHere: 'ออกจากระบบบนเครื่องนี้', connectionError: 'เชื่อมต่อไม่สำเร็จ กรุณาลองใหม่'
       },
       zh: {
@@ -105,6 +109,10 @@
         invalidQrTitle: '二维码无效', invalidQrText: '请从房间状态表重新扫描',
         roomNotFoundTitle: '系统中找不到此房间', roomNotFoundText: '请重新扫描电脑屏幕上的二维码',
         specialTitle: '此房间不能通过手机预约', specialText: 'NBU Theater 和 Smart Classroom 请通过电脑预约或联系图书馆员',
+        startTime: '开始时间', endTime: '结束时间', freeSlots: '空闲时间', noFreeSlots: '此房间当天没有空闲时间',
+        maxNote: '每次最多可预约 {d} · 结束时间自动计算（可修改）', errEndBeforeStart: '结束时间必须晚于开始时间',
+        errTooLong: '每次最多可预约 {d}', errOutsideSlot: '该时间段不可用（空闲时间：{slots}）', errPast: '开始时间已过',
+        h2: '2 小时', h230: '2 小时 30 分钟', loadingSlots: '正在加载空闲时间...',
         loggedInAs: '当前登录', logoutHere: '在此设备上退出登录', connectionError: '连接失败，请重试'
       },
       en: {
@@ -128,6 +136,10 @@
         invalidQrTitle: 'Invalid QR code', invalidQrText: 'Please scan again from the room table',
         roomNotFoundTitle: 'Room not found', roomNotFoundText: 'Please scan the QR code on the computer again',
         specialTitle: 'This room cannot be booked by phone', specialText: 'Please book NBU Theater and Smart Classroom on a computer or contact a librarian',
+        startTime: 'Start time', endTime: 'End time', freeSlots: 'Available', noFreeSlots: 'No available time for this room on this day',
+        maxNote: 'Up to {d} per booking · end time is set automatically (you can change it)', errEndBeforeStart: 'End time must be after start time',
+        errTooLong: 'Maximum booking length is {d}', errOutsideSlot: 'This time is not available (available: {slots})', errPast: 'Start time has already passed',
+        h2: '2 hours', h230: '2 h 30 min', loadingSlots: 'Loading available times...',
         loggedInAs: 'Signed in as', logoutHere: 'Sign out on this device', connectionError: 'Connection failed, please try again'
       }
     };
@@ -333,21 +345,63 @@
       if (!room) return showResult(false, t('roomNotFoundTitle'), esc(t('roomNotFoundText')));
       const purposes = (info.purposes || {})[room] || []; // ตัวเลือกวัตถุประสงค์ของห้องนี้ (ตรงกับหน้าจองบนคอม)
 
+      // ช่วงเวลาว่างของห้องในวันนั้น + เวลาจองสูงสุด (กฎเดียวกับหน้าคอม/server)
+      showLoading(t('loadingSlots'));
+      let slotInfo = null;
+      try { slotInfo = await api('get_room_slots', { room: room, date: b.date }); } catch (e) {}
+      const maxMinutes = (slotInfo && slotInfo.maxMinutes) || 150;
+      const toMin = s => { const m = /^(\d{1,2}):(\d{2})$/.exec(s || ''); return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null; };
+      const toHHMM = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+      const now = new Date(Date.now() + 7 * 3600e3); // เวลาไทย
+      const isToday = now.toISOString().slice(0, 10) === b.date;
+      const nowMin = now.getUTCHours() * 60 + now.getUTCMinutes();
+      let slots = ((slotInfo && slotInfo.slots) || []).map(s => ({ s: toMin(s.startTime), e: toMin(s.endTime) })).filter(s => s.s !== null && s.e !== null);
+      if (isToday) slots = slots.map(s => ({ s: Math.max(s.s, nowMin), e: s.e })).filter(s => s.e > s.s);
+      if (!slotInfo || slotInfo.status !== 'success') slots = [{ s: toMin(b.start), e: toMin(b.end) }]; // โหลดไม่ได้: ใช้ช่วงจาก QR
+      const slotText = () => slots.length ? slots.map(s => `${toHHMM(s.s)}-${toHHMM(s.e)}`).join(', ') : '-';
+      const durText = () => maxMinutes <= 120 ? t('h2') : t('h230');
+      const slotOf = m => slots.find(s => m >= s.s && m < s.e);
+      const autoEnd = startMin => { const sl = slotOf(startMin); return Math.min(startMin + maxMinutes, sl ? sl.e : startMin + maxMinutes); };
+      const validateTime = (sm, em) => {
+        if (sm === null || em === null) return t('errEndBeforeStart');
+        if (em <= sm) return t('errEndBeforeStart');
+        if (isToday && sm < nowMin - 5 && em <= nowMin) return t('errPast');
+        if (em - sm > maxMinutes) return t('errTooLong', { d: durText() });
+        if (!slots.some(s => sm >= s.s && em <= s.e)) return t('errOutsideSlot', { slots: slotText() });
+        return '';
+      };
+      const minHour = Math.max(0, Math.min(8, ...slots.map(s => Math.floor(s.s / 60))));
+      const maxHour = Math.min(23, Math.max(17, ...slots.map(s => Math.ceil(s.e / 60))));
+      const hourOpts = sel => { let h = ''; for (let i = minHour; i <= maxHour; i++) h += `<option value="${String(i).padStart(2, '0')}" ${i === sel ? 'selected' : ''}>${String(i).padStart(2, '0')}</option>`; return h; };
+      const minOpts = sel => { let h = ''; for (let i = 0; i < 60; i++) h += `<option value="${String(i).padStart(2, '0')}" ${i === sel ? 'selected' : ''}>${String(i).padStart(2, '0')}</option>`; return h; };
+
       const summary = () => `<h5 class="text-center fw-bold mb-3"><i class="bi bi-calendar-plus me-1"></i> ${esc(t('bookTitle'))}</h5>
         <div class="border rounded-3 px-3 py-1 mb-3 bg-light">
           <div class="detail-row"><span>${esc(t('room'))}</span><b>${esc(room)}</b></div>
           <div class="detail-row"><span>${esc(t('date'))}</span><b>${esc(formatDate(b.date))}</b></div>
-          <div class="detail-row"><span>${esc(t('time'))}</span><b>${esc(b.start)} - ${esc(b.end)}${esc(t('timeSuffix'))}</b></div>
+          <div class="detail-row"><span>${esc(t('freeSlots'))}</span><b class="text-success">${esc(slotText())}</b></div>
         </div>`;
+
+      if (!slots.length) return showResult(false, t('noFreeSlots'), esc(room) + '<br>' + esc(formatDate(b.date)));
 
       const bookStep = (keep) => {
         currentRender = () => bookStep(readForm());
         const v = keep || {};
+        const sm0 = toMin(v.start) ?? (slotOf(toMin(b.start)) ? toMin(b.start) : slots[0].s);
+        const em0 = toMin(v.end) ?? (toMin(b.end) && !v.start && validateTime(sm0, toMin(b.end)) === '' ? toMin(b.end) : autoEnd(sm0));
         const purposeInput = purposes.length
           ? `<select class="form-select" id="purpose" required><option value="" disabled ${v.purpose ? '' : 'selected'}>${esc(t('selectPurpose'))}</option>${purposes.map(p => `<option value="${esc(p)}" ${v.purpose === p ? 'selected' : ''}>${esc(purposeLabel(p))}</option>`).join('')}</select>`
           : `<textarea class="form-control" id="purpose" rows="2" required placeholder="${esc(t('purposeText'))}">${esc(v.purpose || '')}</textarea>`;
         show(`${summary()}
           <form id="book-form" novalidate>
+            <div class="row g-2 mb-1">
+              <div class="col-6"><label class="form-label fw-bold">${esc(t('startTime'))}</label>
+                <div class="input-group"><select class="form-select" id="sh">${hourOpts(Math.floor(sm0 / 60))}</select><span class="input-group-text px-1">:</span><select class="form-select" id="smin">${minOpts(sm0 % 60)}</select></div></div>
+              <div class="col-6"><label class="form-label fw-bold">${esc(t('endTime'))}</label>
+                <div class="input-group"><select class="form-select" id="eh">${hourOpts(Math.floor(em0 / 60))}</select><span class="input-group-text px-1">:</span><select class="form-select" id="emin">${minOpts(em0 % 60)}</select></div></div>
+            </div>
+            <div class="small text-danger mb-1" id="time-err"></div>
+            <div class="small text-muted mb-3">${esc(t('maxNote', { d: durText() }))}</div>
             <div class="mb-3"><label class="form-label" for="people">${esc(t('people'))}</label><input type="number" inputmode="numeric" class="form-control" id="people" min="1" value="${esc(v.people || 1)}" required></div>
             <div class="mb-3"><label class="form-label" for="purpose">${esc(t('purpose'))}</label>${purposeInput}</div>
             <div class="mb-3"><label class="form-label" for="remarks">${esc(t('remarks'))}</label><textarea class="form-control" id="remarks" rows="2" placeholder="${esc(t('optional'))}">${esc(v.remarks || '')}</textarea></div>
@@ -355,28 +409,43 @@
             <div class="alert alert-danger py-2 small d-none" id="err"></div>
             <button class="btn btn-primary w-100 py-2" id="book-btn"><i class="bi bi-send me-1"></i> ${esc(t('submitBook'))}</button>
           </form>`);
-        document.getElementById('book-form').onsubmit = async e => {
+        const $ = id => document.getElementById(id);
+        const getStart = () => parseInt($('sh').value, 10) * 60 + parseInt($('smin').value, 10);
+        const getEnd = () => parseInt($('eh').value, 10) * 60 + parseInt($('emin').value, 10);
+        const setEnd = m => { $('eh').value = String(Math.floor(m / 60)).padStart(2, '0'); $('emin').value = String(m % 60).padStart(2, '0'); };
+        const check = () => { const msg = validateTime(getStart(), getEnd()); $('time-err').textContent = msg; $('book-btn').disabled = !!msg; return msg; };
+        // เปลี่ยนเวลาเริ่ม → คำนวณเวลาสิ้นสุดให้อัตโนมัติ (ผู้ใช้แก้เวลาสิ้นสุดเองได้)
+        $('sh').onchange = $('smin').onchange = () => { const e = autoEnd(getStart()); if (Math.floor(e / 60) <= maxHour) setEnd(e); check(); };
+        $('eh').onchange = $('emin').onchange = check;
+        check();
+        $('book-form').onsubmit = async e => {
           e.preventDefault();
           const f = readForm();
           const people = parseInt(f.people, 10);
-          const err = document.getElementById('err'), btn = document.getElementById('book-btn');
+          const err = $('err'), btn = $('book-btn');
+          if (check()) return;
           if (!(people >= 1) || !f.purpose) { err.textContent = t('fillPeoplePurpose'); err.classList.remove('d-none'); return; }
           btn.disabled = true; btn.innerHTML = `<span class="spinner-border spinner-border-sm"></span> ${esc(t('sending'))}`;
           const r = await api('book_room', { data: {
-            room: room, date: b.date, startTime: b.start, endTime: b.end,
+            room: room, date: b.date, startTime: f.start, endTime: f.end,
             numberOfPeople: people, purpose: f.purpose, remarks: f.remarks
           }, watch: b.watch || '' }).catch(() => null);
-          if (r && r.status === 'success') return showResult(true, t('bookOkTitle'), `${esc(room)}<br>${esc(formatDate(b.date))}<br>${esc(b.start)} - ${esc(b.end)}${esc(t('timeSuffix'))}<br><br>${esc(r.message || '')}`);
+          if (r && r.status === 'success') return showResult(true, t('bookOkTitle'), `${esc(room)}<br>${esc(formatDate(b.date))}<br>${esc(f.start)} - ${esc(f.end)}${esc(t('timeSuffix'))}<br><br>${esc(r.message || '')}`);
           if (r && r.code === 'SESSION_EXPIRED') return showLogin(() => summary(), () => bookStep(f));
           err.textContent = (r && r.message) || t('bookFailed'); err.classList.remove('d-none');
           btn.disabled = false; btn.innerHTML = `<i class="bi bi-send me-1"></i> ${esc(t('submitBook'))}`;
         };
       };
-      const readForm = () => ({
-        people: (document.getElementById('people') || {}).value,
-        purpose: ((document.getElementById('purpose') || {}).value || '').trim(),
-        remarks: ((document.getElementById('remarks') || {}).value || '').trim()
-      });
+      const readForm = () => {
+        const g = id => (document.getElementById(id) || {}).value || '';
+        return {
+          start: g('sh') ? `${g('sh')}:${g('smin')}` : '',
+          end: g('eh') ? `${g('eh')}:${g('emin')}` : '',
+          people: g('people'),
+          purpose: g('purpose').trim(),
+          remarks: g('remarks').trim()
+        };
+      };
 
       if (getToken()) bookStep();
       else showLogin(() => summary() + `<p class="small text-center text-muted">${esc(t('loginToBook'))}</p>`, () => bookStep());
