@@ -1,0 +1,3275 @@
+<!DOCTYPE html>
+<html>
+<head>
+
+  <script>
+    // =====================================================================
+    // NBU Booking บน GitHub Pages: แทน google.script.run ด้วยการเรียก API ของ Apps Script (fetch)
+    // ไม่ต้องเปิดหน้า script.google.com จึงไม่ติดปัญหามือถือ login Google หลายบัญชี
+    // ทุกคำขอผ่าน secureCall ชุดเดิมบน server (ตรวจ token และสิทธิ์เหมือนเดิม)
+    // =====================================================================
+    (function () {
+      var API_URL = 'https://script.google.com/macros/s/AKfycbwWb5_8v9kXIrLC1Esm-wLTMjnSMEpG2ifcw7oz4JqDhHmdtn4iblHgtdi10wY6x9mr/exec';
+      var SESSION_KEY = 'nbu_web_session';
+      var base = location.href.replace(/[?#].*$/, '').replace(/[^\/]*$/, '');
+      var pages = { login: base + 'login.html', user: base + 'user.html', console: base + 'admin-console.html' };
+      window.NBU_API_URL = API_URL;
+      window.NBU_PAGES = pages;
+
+      function saveSession(r) {
+        try { localStorage.setItem(SESSION_KEY, JSON.stringify({ token: r.token, username: r.username, userType: r.userType || '' })); } catch (e) {}
+      }
+      function clearSession() { try { localStorage.removeItem(SESSION_KEY); } catch (e) {} }
+      function readSession() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { return null; } }
+      window.NBU_SESSION = readSession();
+      window.NBU_CLEAR_SESSION = clearSession;
+      // admin → Admin Console (มีแจ้งเตือนบนแท็บ), user → หน้า user บน GitHub
+      window.NBU_TARGET_FOR = function (r) {
+        return /^admin/.test(r.userType || '') ? pages.console + '#token=' + encodeURIComponent(r.token) : pages.user;
+      };
+
+      function sleep(ms) { return new Promise(function (res) { setTimeout(res, ms); }); }
+      async function rpc(token, name, args) {
+        var body = { api_action: 'rpc', token: token || '', name: name, args: args || [] };
+        if (name === 'checkLogin') body.remember = true; // จำการเข้าสู่ระบบ 30 วัน
+        var lastErr = null;
+        for (var attempt = 0; attempt < 3; attempt++) { // ลองใหม่อัตโนมัติเมื่อเครือข่าย/ระบบไม่ว่างชั่วคราว
+          try {
+            var res = await fetch(API_URL, { method: 'POST', body: JSON.stringify(body) }); // text/plain: ไม่ต้องมี preflight
+            return await res.json();
+          } catch (e) { lastErr = e; await sleep(700 * (attempt + 1)); }
+        }
+        return { ok: false, m: 'เชื่อมต่อไม่สำเร็จ กรุณาลองใหม่ (' + (lastErr && lastErr.message) + ')' };
+      }
+
+      function makeRunner(state) {
+        return new Proxy({}, {
+          get: function (_, prop) {
+            if (prop === 'withSuccessHandler') return function (h) { return makeRunner(Object.assign({}, state, { s: h })); };
+            if (prop === 'withFailureHandler') return function (h) { return makeRunner(Object.assign({}, state, { f: h })); };
+            if (prop === 'withUserObject') return function (o) { return makeRunner(Object.assign({}, state, { u: o })); };
+            if (typeof prop !== 'string' || prop === 'then') return undefined;
+            return function () {
+              var args = Array.prototype.slice.call(arguments);
+              var token = '', name = prop, callArgs = args;
+              if (prop === 'secureCall') { token = args[0] || ''; name = args[1]; callArgs = args[2] || []; }
+              var ok = function (v) { if (state.s) state.s(v, state.u); };
+              if (name === 'getWebAppUrl') { setTimeout(function () { ok(pages.login); }, 0); return; } // logout/หมดอายุ → หน้า login บน GitHub
+              if (name === 'logoutSession') clearSession();
+              rpc(token, name, callArgs).then(function (d) {
+                if (d && d.ok) {
+                  var v = d.v;
+                  if (name === 'checkLogin' && v && v.status === 'success') {
+                    saveSession(v);
+                    v = Object.assign({}, v, { redirectUrl: window.NBU_TARGET_FOR(v) });
+                  }
+                  if (name === 'pollQrLogin' && v && v.status === 'success') { // QR login: หน้านี้เปลี่ยนหน้าเองได้ทันที
+                    saveSession(v);
+                    location.href = window.NBU_TARGET_FOR(v);
+                    return;
+                  }
+                  ok(v);
+                } else {
+                  var m = (d && d.m) || 'เกิดข้อผิดพลาด';
+                  if (/SESSION_EXPIRED/.test(m)) clearSession();
+                  var err = new Error(m);
+                  if (state.f) state.f(err, state.u); else console.error(err);
+                }
+              });
+            };
+          }
+        });
+      }
+
+      window.google = {
+        script: {
+          get run() { return makeRunner({}); },
+          history: { replace: function () {}, push: function () {}, setChangeHandler: function () {} },
+          url: { getLocation: function (cb) { cb({ parameter: {}, parameters: {}, hash: '' }); } },
+          host: { close: function () {} }
+        }
+      };
+    })();
+  </script>
+
+  <base target="_top">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ระบบจองห้อง Study Room & Video Room</title>
+  
+  <!-- Preload CSS files asynchronously to improve rendering speed -->
+  <link rel="preload" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.3/css/bootstrap.min.css" as="style" onload="this.onload=null;this.rel='stylesheet'">
+  <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.3/css/bootstrap.min.css"></noscript>
+  
+  <link rel="preload" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" as="style" onload="this.onload=null;this.rel='stylesheet'">
+  <noscript><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css"></noscript>
+  
+  <link rel="preload" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-datepicker/1.10.0/css/bootstrap-datepicker3.min.css" as="style" onload="this.onload=null;this.rel='stylesheet'">
+  <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-datepicker/1.10.0/css/bootstrap-datepicker3.min.css"></noscript>
+  
+  <link rel="preload" href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;700&display=swap" as="style" onload="this.onload=null;this.rel='stylesheet'">
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;700&display=swap"></noscript>
+  
+  <style>
+    html {
+      height: 100%;
+    }
+    body {
+        font-family: 'Sarabun', sans-serif;
+        background-image: url('https://lh3.googleusercontent.com/d/1zw14vffKfy-L9gaG-m_ElyT-zHboCasw');
+        background-size: cover;
+        background-position: center;
+        background-repeat: no-repeat;
+        background-attachment: fixed;
+        
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        
+        padding: 1rem;
+        min-height: 100%;
+        height: auto;
+        overflow-y: auto; 
+    }
+
+    @media screen and (max-width: 768px) {
+        body {
+            align-items: flex-start;
+            padding-top: 5vh;
+        }
+    }
+
+    .main-container {
+        max-width: 450px; 
+        transition: max-width 0.4s ease-in-out;
+
+        width: 100%;
+        background-color: rgba(255,255,255,.9);
+        backdrop-filter: blur(8px);
+        padding: 2rem;
+        border-radius: 0.75rem;
+        box-shadow: 0 0.5rem 2rem rgba(0,0,0,0.2);
+        z-index: 10;
+        position: relative;
+    }
+
+    body.status-view-active .main-container {
+      max-width: 1500px;
+    }
+
+    #login-form-container {
+        max-width: 400px;
+        margin: auto;
+    }
+    .datepicker-th {
+        background-color: white !important;
+    }
+    #room-status-tbody tr:not(.room-details-row-visible):hover > td {
+      background-color: #e9f5ff !important;
+    }
+    .modal-body {
+        max-height: 70vh;
+        overflow-y: auto;
+    }
+    .room-details-row-visible {
+        background-color: #f8f9fa;
+    }
+    tr.table-success-light > td { background-color: #dcfce7 !important; }
+    tr.table-danger-light > td { background-color: #fee2e2 !important; }
+    tr.table-warning-light > td { background-color: #fef9c3 !important; }
+    
+    .btn-danger-3d {
+      position: relative;
+      box-shadow: 0 4px 0 #a31c28; /* Darker red shadow for 3D effect */
+      transition: all 0.1s ease;
+      border-bottom: 1px solid #a31c28;
+    }
+    .btn-danger-3d:active, .btn-danger-3d.active {
+      transform: translateY(4px); /* Move button down on click */
+      box-shadow: 0 0 0 #a31c28; /* Remove shadow on click */
+    }
+
+    .btn-success-3d {
+      position: relative;
+      background-color: #198754;
+      color: white;
+      box-shadow: 0 4px 0 #0f5132;
+      transition: all 0.1s ease;
+      border: 1px solid #0f5132;
+    }
+    .btn-success-3d:hover {
+      background-color: #157347;
+      color: white;
+    }
+    .btn-success-3d:active, .btn-success-3d.active {
+      transform: translateY(4px);
+      box-shadow: 0 0 0 #0f5132;
+    }
+
+    /* Marquee Styles */
+    #marquee-container {
+        display: flex;           /* Use flexbox for alignment */
+        align-items: center;     /* Vertically center the text */
+        overflow: hidden;
+        white-space: nowrap;
+        background-color: #fff;
+        border: 1px solid #dee2e6;
+        border-radius: .25rem;
+        padding: 0.25rem 0.5rem; /* Provide some horizontal padding */
+        min-height: 38px;      /* Ensure a minimum height for the container */
+    }
+    #marquee-text {
+        display: inline-block;
+        padding-left: 100%;
+        animation: marquee 30s linear infinite;
+        font-weight: bold;
+    }
+    @keyframes marquee {
+        0%   { transform: translate(0, 0); }
+        100% { transform: translate(-100%, 0); }
+    }
+
+
+    @media screen and (max-width: 768px) {
+      #room-status-container .table-responsive thead {
+        display: none;
+      }
+      
+      #room-status-container .table-responsive tr {
+        display: block;
+        margin-bottom: 1rem;
+        border: 1px solid #dee2e6;
+        border-radius: .375rem;
+        box-shadow: 0 0.125rem 0.25rem rgba(0,0,0,.075);
+      }
+      
+      #room-status-container .table-responsive tr.room-details-row-visible {
+          border-top: 1px solid #dee2e6 !important;
+          margin-top: -1rem;
+          margin-bottom: 1rem;
+          border-radius: 0 0 .375rem .375rem;
+      }
+
+      #room-status-container .table-responsive td {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        text-align: right;
+        padding: .75rem;
+        border: none;
+        border-bottom: 1px solid #e9ecef;
+      }
+      
+      #room-status-container .table-responsive tr:last-child td:last-child {
+        border-bottom: none;
+      }
+
+      #room-status-container .table-responsive td::before {
+        content: attr(data-label);
+        font-weight: bold;
+        text-align: left;
+        margin-right: 1rem;
+      }
+      
+      #room-status-container .table-responsive td:first-child {
+        font-size: 1.1rem;
+        background-color: #f8f9fa;
+        justify-content: center;
+        border-top-left-radius: .375rem;
+        border-top-right-radius: .375rem;
+      }
+      
+      #room-status-container .table-responsive td:first-child::before {
+          display: none;
+      }
+      
+      @media screen and (max-width: 768px) {
+        #loginAuthModal.show .modal-dialog.modal-dialog-centered {
+          align-items: flex-start;
+          padding-top: 1rem;
+        }
+      }
+    }
+    
+    /* Styles for sticky table header */
+    #room-status-container .card {
+        display: flex;
+        flex-direction: column;
+        max-height: 80vh; /* Adjust overall card height */
+    }
+    #room-status-container .card-body {
+        overflow-y: auto; /* Makes the body scrollable */
+        flex-grow: 1;
+    }
+    #room-status-container .table-responsive thead {
+        position: sticky; /* Makes the table header sticky inside the scrollable card-body */
+        top: 0;
+        z-index: 10;
+    }
+
+    /* Override for mobile view to expand card height and disable internal scroll */
+    @media screen and (max-width: 768px) {
+        #room-status-container .card {
+            max-height: none; /* Remove height limit on mobile */
+        }
+        #room-status-container .card-body {
+            overflow-y: visible; /* Disable internal scrolling on mobile */
+        }
+    }
+    
+    /* Custom style for readonly fields */
+    .form-control-plaintext {
+      background-color: #e9ecef;
+      padding: 0.375rem 0.75rem;
+      border-radius: 0.375rem;
+      border: 1px solid #ced4da;
+    }
+
+  </style>
+  
+</head>
+<body>
+
+  <div class="main-container">
+    
+    <!-- Language Switcher Shared at the top -->
+    <div class="d-flex justify-content-end mb-2">
+      <div class="btn-group btn-group-sm language-switcher">
+        <button type="button" class="btn btn-secondary active" data-lang="th">TH</button>
+        <button type="button" class="btn btn-outline-secondary" data-lang="en">EN</button>
+      </div>
+    </div>
+
+    <div id="login-form-container">
+      <div class="text-center mb-2">
+        <img src="https://lh3.googleusercontent.com/d/184rhRMwdVm3-tynj8JwonEcg6HMJJ00t" alt="NBU Logo" style="width: 300px; height: auto;">
+      </div>
+      <h2 class="text-center mb-1">BOOKING</h2>
+      <h6 class="text-center mb-3">NORTH BANGKOK UNIVERSITY LIBRARY</h6>
+      <form id="loginForm" novalidate>
+        <div class="form-floating mb-3"><input type="text" class="form-control" id="username" placeholder="Username" required><label for="username">Username</label></div>
+        <div class="form-floating mb-3 position-relative">
+          <input type="password" class="form-control" id="password" placeholder="Password" required>
+          <label for="password">Password</label>
+          <i class="bi bi-eye-slash" id="togglePassword" style="position: absolute; right: 15px; top: 50%; transform: translateY(-50%); cursor: pointer; z-index: 5;"></i>
+        </div>
+        <button type="submit" id="loginButton" class="btn btn-primary w-100 py-2" data-lang-key="login">Login</button>
+      </form>
+      <div class="d-flex align-items-center my-2 text-muted small"><hr class="flex-grow-1"><span class="mx-2" data-lang-key="orText">หรือ</span><hr class="flex-grow-1"></div>
+      <button type="button" id="qr-login-btn" class="btn btn-outline-primary w-100 py-2"><i class="bi bi-qr-code-scan me-2"></i><span data-lang-key="qrLogin">เข้าสู่ระบบด้วย QR Code (สแกนจากมือถือ)</span></button>
+
+      <div class="d-grid gap-2 my-3">
+        <a href="#" id="show-status-table" class="btn btn-outline-success"><i class="bi bi-calendar-check me-2"></i><span data-lang-key="viewStatusAndBook">ดูสถานะและจองห้อง</span></a>
+      </div>
+
+      <div class="text-center">
+        <a href="#" id="show-register-modal" data-lang-key="register">Register</a>
+        <span class="text-muted mx-2">|</span>
+        <a href="#" id="show-forgot-password-modal" data-lang-key="forgotPassword">Forgot Password?</a>
+      </div>
+    </div>
+
+    <div id="room-status-container" class="d-none">
+      <div class="card shadow-sm">
+        <div class="card-header bg-light">
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+              <h5 class="card-title mb-0"><i class="bi bi-table me-2"></i><span data-lang-key="currentRoomStatusTitle">ตารางสถานะห้องปัจจุบัน</span></h5>
+              <div class="d-flex align-items-center gap-2">
+                <div class="btn-group" role="group">
+                  <button type="button" class="btn btn-danger btn-danger-3d" id="status-show-register">
+                    <i class="bi bi-person-plus-fill me-1"></i><span data-lang-key="register">สมัครสมาชิก</span>
+                  </button>
+                  <button class="btn btn-success-3d" id="refresh-status-table-btn" data-lang-key-title="refresh" title="รีเฟรชสถานะห้อง">
+                      <i class="bi bi-arrow-clockwise me-1"></i> <span data-lang-key="refresh">รีเฟรช</span>
+                  </button>
+                </div>
+              </div>
+          </div>
+          <div class="text-center mt-2">
+              <span id="current-thai-date" class="fw-bold"></span>
+              <span class="mx-2">|</span>
+              <span id="current-time" class="fw-bold"></span>
+          </div>
+          <div id="marquee-container" class="mt-2 d-none">
+            <p id="marquee-text"></p>
+          </div>
+          <div class="d-flex justify-content-center align-items-center flex-wrap gap-3 mt-3" id="floor-filter-wrapper">
+              <div>
+                  <span class="fw-bold me-2" data-lang-key="statusFilterLabel">สถานะ:</span>
+                  <div id="status-filter-buttons" class="btn-group" role="group">
+                      <button type="button" class="btn btn-primary" data-status-filter="all" data-lang-key="all">ทั้งหมด</button>
+                      <button type="button" class="btn btn-outline-primary" data-status-filter="available" data-lang-key="availableRooms">ห้องว่าง</button>
+                  </div>
+              </div>
+              <div>
+                  <span class="fw-bold me-2" data-lang-key="floorFilterLabel">ค้นหาชั้น:</span>
+                  <div id="floor-filter-buttons" class="btn-group" role="group">
+                  </div>
+              </div>
+          </div>
+        </div>
+        <div class="card-body p-0">
+          <div class="table-responsive">
+            <table class="table table-striped table-hover text-center align-middle mb-0">
+              <thead class="table-dark">
+                <tr>
+                  <th data-lang-key="roomHeader"><i class="bi bi-door-open me-2"></i>ห้อง</th>
+                  <th data-lang-key="statusHeader"><i class="bi bi-patch-check me-2"></i>สถานะ</th>
+                  <th data-lang-key="bookerHeader"><i class="bi bi-person me-2"></i>ผู้จอง</th>
+                  <th data-lang-key="startTimeHeader"><i class="bi bi-clock me-2"></i>เวลาเริ่ม</th>
+                  <th data-lang-key="endTimeHeader"><i class="bi bi-clock-history me-2"></i>เวลาจบ</th>
+                  <th data-lang-key="timeLeftHeader"><i class="bi bi-hourglass-split me-2"></i>เหลือเวลา</th>
+                </tr>
+              </thead>
+              <tbody id="room-status-tbody">
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <hr class="my-4">
+      
+      <div class="card shadow-sm">
+        <div class="card-body">
+            <h6 class="text-center mb-3"><i class="bi bi-calendar-day me-2"></i><span data-lang-key="viewDailyScheduleTitle">ดูตารางและเวลาว่างในแต่ละวัน</span></h6>
+            <div class="d-flex align-items-center mb-3">
+              <label for="booking-search-date" class="form-label mb-0 me-2 flex-shrink-0" data-lang-key="selectDateLabel">เลือกวันที่:</label>
+              <input type="text" class="form-control" id="booking-search-date" data-lang-key-placeholder="clickToSelectDate" placeholder="คลิกเพื่อเลือกวันที่">
+              <button class="btn btn-outline-primary ms-2" id="refresh-data-btn" data-lang-key-title="refreshData" title="Refresh ข้อมูล">
+                  <i class="bi bi-arrow-clockwise"></i>
+              </button>
+            </div>
+            <div id="daily-schedule-container" class="mt-4">
+              <div class="alert alert-secondary text-center" data-lang-key="selectDatePrompt">กรุณาเลือกวันที่เพื่อดูตารางการจองและเวลาที่ว่าง</div>
+            </div>
+        </div>
+      </div>
+      
+      <button class="btn btn-secondary w-100 mt-4" id="back-to-login-from-status"><i class="bi bi-arrow-left-circle me-2"></i><span data-lang-key="backToLogin">กลับไปหน้า Login</span></button>
+    </div>
+
+  </div>
+
+  <div class="modal fade" id="qrLoginModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title"><i class="bi bi-qr-code-scan me-2"></i><span data-lang-key="qrLoginTitle">เข้าสู่ระบบด้วย QR Code</span></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body text-center">
+          <ol class="text-start small mb-3" id="qr-login-steps"></ol>
+          <div id="qr-login-canvas" class="d-inline-block p-2 bg-white border rounded" style="min-width: 236px; min-height: 236px;"></div>
+          <div id="qr-login-verify-box" class="mt-3 d-none">
+            <span class="small text-muted">ตัวเลขยืนยัน / Verification</span>
+            <div id="qr-login-verify" class="fw-bold text-primary" style="font-size: 2.2rem; letter-spacing: .4rem; line-height: 1.1;"></div>
+          </div>
+          <div id="qr-login-status" class="mt-2 fw-bold"></div>
+          <div id="qr-login-timer" class="small text-muted"></div>
+          <div class="d-flex justify-content-center gap-2 mt-2">
+            <button type="button" id="qr-login-refresh" class="btn btn-outline-primary btn-sm d-none"></button>
+          </div>
+          <p class="small text-muted mt-3 mb-0" id="qr-login-note"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="registerModal" tabindex="-1">
+    <div class="modal-dialog modal-lg modal-dialog-centered"><div class="modal-content">
+      <div class="modal-header"><h5 class="modal-title" data-lang-key="register">สมัครสมาชิก</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <form id="registerForm" novalidate>
+            <div class="row">
+              <div class="col-md-6 mb-3"><label class="form-label">Username</label><input type="text" class="form-control" id="regUsername" required></div>
+              <div class="col-md-6 mb-3"><label class="form-label">Password</label><input type="password" class="form-control" id="regPassword" required></div>
+            </div>
+            <div class="row">
+              <div class="col-md-6 mb-3"><label class="form-label" data-lang-key="firstName">ชื่อ</label><input type="text" class="form-control" id="regFirstName" required></div>
+              <div class="col-md-6 mb-3"><label class="form-label" data-lang-key="lastName">นามสกุล</label><input type="text" class="form-control" id="regLastName" required></div>
+            </div>
+            <div class="mb-3 d-none">
+              <label class="form-label" data-lang-key="birthdate">วันเกิด</label>
+              <div class="row g-2">
+                <div class="col-4"><select id="regDay" class="form-select"><option value="" disabled selected data-lang-key="day">วันที่</option></select></div>
+                <div class="col-4"><select id="regMonth" class="form-select"><option value="" disabled selected data-lang-key="month">เดือน</option></select></div>
+                <div class="col-4"><select id="regYear" class="form-select"><option value="" disabled selected data-lang-key="yearBE">ปี (พ.ศ.)</option></select></div>
+              </div>
+            </div>
+            <div class="mb-3">
+                <label class="form-label" data-lang-key="userStatus">สถานะผู้ใช้</label>
+                <select class="form-select" id="regUserStatus" required>
+                    <option selected disabled value="" data-lang-key="selectStatus">-- เลือกสถานะ --</option>
+                    <option data-lang-key="student">นักศึกษา</option>
+                    <option data-lang-key="teacher">อาจารย์</option>
+                    <option data-lang-key="staff">บุคลากร</option>
+                    <option data-lang-key="outsider">บุคคลภายนอก</option>
+                </select>
+            </div>
+            <div id="academic-info-container">
+              <div class="row">
+                <div class="col-md-6 mb-3"><label class="form-label" data-lang-key="facultyOffice">คณะ/สำนัก</label>
+                <select class="form-select" id="regFaculty" required>
+                    <option selected disabled value="" data-lang-key="selectFacultyOffice">-- เลือกคณะ/สำนัก --</option>
+                    <option value="คณะเทคโนโลยีสารสนเทศและนวัตกรรมดิจิทัล">คณะเทคโนโลยีสารสนเทศและนวัตกรรมดิจิทัล</option>
+                    <option value="คณะนิเทศศาสตร์">คณะนิเทศศาสตร์</option>
+                    <option value="คณะบริหารธุรกิจ">คณะบริหารธุรกิจ</option>
+                    <option value="คณะพยาบาลศาสตร์">คณะพยาบาลศาสตร์</option>
+                    <option value="คณะรัฐศาสตร์">คณะรัฐศาสตร์</option>
+                    <option value="คณะศิลปศาสตร์">คณะศิลปศาสตร์</option>
+                    <option value="คณะศึกษาศาสตร์">คณะศึกษาศาสตร์</option>
+                    <option value="คณะวิทยาลัยนานาชาติจีน">คณะวิทยาลัยนานาชาติจีน</option>
+                    <option value="สำนักกิจการนักศึกษา">สำนักกิจการนักศึกษา</option>
+                    <option value="สำนักเทคโนโลยีสารสนเทศ">สำนักเทคโนโลยีสารสนเทศ</option>
+                    <option value="สำนักบริการการศึกษา">สำนักบริการการศึกษา</option>
+                    <option value="สำนักบริหาร">สำนักบริหาร</option>
+                    <option value="สำนักวิจัย">สำนักวิจัย</option>
+                    <option value="สำนักวิชาการและประกันคุณภาพการศึกษา">สำนักวิชาการและประกันคุณภาพการศึกษา</option>
+                    <option value="สำนักหอสมุด">สำนักหอสมุด</option>
+                    <option value="สำนักอธิการบดี">สำนักอธิการบดี</option>
+                </select>
+                </div>
+                <div class="col-md-6 mb-3"><label class="form-label" data-lang-key="majorDept">สาขาวิชา/แผนก</label><select class="form-select" id="regMajor" required><option selected disabled value="" data-lang-key="selectMajor">-- เลือกสาขา --</option></select><input type="text" class="form-control" id="regMajorInput" style="display: none;" data-lang-key-placeholder="enterDeptName" placeholder="กรอกชื่อแผนก"></div>
+              </div>
+              <div class="mb-3" id="personal-id-container"><label class="form-label" data-lang-key="personalId">รหัสประจำตัว</label><input type="text" class="form-control" id="regPersonalId" required></div>
+            </div>
+            <div class="mb-3"><label class="form-label">Email</label><input type="email" class="form-control" id="regEmail"></div>
+            
+            <div class="mt-4 p-3 border rounded text-center bg-light">
+                <h6 class="mb-2" data-lang-key="lineNotifTitle">เปิดใช้งานระบบแจ้งเตือนผ่าน Line</h6>
+                <img src="https://img5.pic.in.th/file/secure-sv1/602ckimu.png" alt="LINE QR Code" style="width: 150px; height: 150px;" class="img-fluid mb-2">
+                <p class="mb-1 small" data-lang-key="lineNotifScan">สแกนหรือ เพิ่มเพื่อนด้วย ID Line : <strong>@602ckimu</strong></p>
+                <p class="text-danger small mb-0" data-lang-key="lineNotifInstruction">หากเพิ่มเพื่อนแล้ว ให้กดสมัครสมาชิกที่ฟอร์มนี้ก่อน เข้าไปที่หน้า Chat ใน Line  แล้วพิมพ์ Username หรือ รหัสประจำตัว ที่หน้า Chat เพื่อเปิดใช้งานระบบแจ้งเตือน</p>
+            </div>
+            
+            <div class="d-flex justify-content-end gap-2 mt-4 pt-3 border-top">
+              <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-lang-key="close">ปิด</button>
+              <button type="button" class="btn btn-primary" id="submit-register" data-lang-key="register">สมัครสมาชิก</button>
+            </div>
+
+        </form>
+      </div>
+    </div></div>
+  </div>
+
+  <div class="modal fade" id="loginBookingModal" tabindex="-1">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="loginBookingModalTitle"><i class="bi bi-calendar-plus me-2"></i><span data-lang-key="selectBookingTimeTitle">เลือกเวลาจองห้อง</span></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <h5 class="text-center text-primary mb-3" id="login-booking-display-date"></h5>
+          <hr>
+          <div id="login-schedule-container" class="mt-3">
+            <div class="text-center p-3 text-muted" data-lang-key="loadingSchedule">กำลังโหลดข้อมูลเวลาว่าง...</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  
+  <div class="modal fade" id="loginAuthModal" tabindex="-1" data-bs-backdrop="static">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" data-lang-key="identityVerificationTitle">ยืนยันตัวตนเพื่อจอง</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <p data-lang-key="loginToContinue">กรุณาเข้าสู่ระบบเพื่อดำเนินการจองต่อ</p>
+          <form id="loginAuthForm">
+            <div class="form-floating mb-3">
+              <input type="text" class="form-control" id="authUsername" placeholder="Username" required>
+              <label for="authUsername">Username</label>
+            </div>
+            <div class="form-floating mb-3">
+              <input type="password" class="form-control" id="authPassword" placeholder="Password" required>
+              <label for="authPassword">Password</label>
+            </div>
+            <button type="submit" class="btn btn-primary w-100 py-2" data-lang-key="loginAndBook">เข้าสู่ระบบและจอง</button>
+          </form>
+          <div class="d-flex justify-content-between mt-3">
+            <a href="#" id="authShowRegister" data-lang-key="register">สมัครสมาชิก</a>
+            <a href="#" id="authShowForgotPassword" data-lang-key="forgotPassword">Forgot Password?</a>
+          </div>
+          <div id="auth-mobile-book" class="d-none text-center border-top mt-3 pt-3">
+            <div class="small fw-bold mb-2"><i class="bi bi-phone me-1"></i><span data-lang-key="scanToBookOnPhone">หรือสแกนเพื่อจองห้องนี้บนมือถือ</span></div>
+            <div id="auth-mobile-book-qr" class="d-inline-block p-2 bg-white border rounded"></div>
+            <div id="auth-mobile-book-info" class="small text-muted mt-1"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="loginConfirmationModal" tabindex="-1">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" data-lang-key="bookingFormTitle">แบบฟอร์มการจองห้อง</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <form id="loginConfirmationForm" novalidate>
+            <div class="row">
+              <div class="col-md-6 mb-3"><label class="form-label" data-lang-key="bookerHeader">ผู้จอง</label><input type="text" class="form-control" id="login_user" readonly></div>
+              <div class="col-md-6 mb-3"><label class="form-label" data-lang-key="roomHeader">ห้อง</label><input class="form-control" id="login_room" readonly></div>
+            </div>
+            <div class="mb-3"><label class="form-label" data-lang-key="date">วันที่</label><input type="date" class="form-control" id="login_date" readonly></div>
+            
+            <div class="row">
+              <div class="col-md-6 mb-3">
+                <label class="form-label fw-bold" for="login_start_hour" data-lang-key="startTimeHeader">เวลาเริ่ม</label>
+                <div class="input-group">
+                  <select class="form-select" id="login_start_hour" required></select>
+                  <span class="input-group-text">:</span>
+                  <select class="form-select" id="login_start_minute" required></select>
+                </div>
+                 <div id="start-time-warning" class="form-text text-danger mt-1"></div>
+              </div>
+              <div class="col-md-6 mb-3">
+                <label class="form-label fw-bold" for="login_end_hour" data-lang-key="endTimeHeader">เวลาสิ้นสุด</label>
+                <div class="input-group">
+                  <select class="form-select" id="login_end_hour" required></select>
+                  <span class="input-group-text">:</span>
+                  <select class="form-select" id="login_end_minute" required></select>
+                </div>
+                <div id="end-time-warning" class="form-text text-danger mt-1"></div>
+              </div>
+            </div>
+
+            <div class="mb-3">
+              <div class="alert alert-warning p-2" role="alert">
+                  <i class="bi bi-exclamation-triangle-fill me-1"></i>
+                  <small id="booking-duration-warning-text">สามารถจองได้ 1 ครั้งต่อวัน ใช้ได้ครั้งละ 2 ชั่วโมง 30 นาที </small>
+              </div>
+              <div class="alert alert-secondary p-2 mt-2" role="alert" id="special-room-alert" style="display: none;">
+                  <i class="bi bi-person-video3 me-1"></i>
+                  <small data-lang-key="specialRoomNotice">ห้อง NBU Theater และ ห้อง Smart Classroom สงวนสิทธิ์ให้กับอาจารย์เพื่อใช้ในการเรียนการสอนเท่านั้น</small>
+              </div>
+            </div>
+            <div class="mb-3"><label for="login_people" class="form-label" data-lang-key="numberOfUsers">จำนวนผู้ใช้งาน (คน)</label><input type="number" class="form-control" id="login_people" required min="1"></div>
+            <div class="mb-3">
+              <label for="login_purpose" class="form-label" data-lang-key="purpose">วัตถุประสงค์การใช้งาน</label>
+              <div id="login_purpose_container">
+                <textarea class="form-control" id="login_purpose" rows="2" required></textarea>
+              </div>
+            </div>
+            <div class="mb-3"><label for="login_remarks" class="form-label" data-lang-key="remarks">หมายเหตุ</label><textarea class="form-control" id="login_remarks" rows="2" data-lang-key-placeholder="optional" placeholder="(ไม่บังคับ)"></textarea></div>
+          </form>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-lang-key="cancel">ยกเลิก</button>
+          <button type="button" class="btn btn-primary" id="submit-login-booking-btn" data-lang-key="submitBookingRequest">ส่งคำขอจอง</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  
+  <div class="modal fade" id="permissionDeniedModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title"><i class="bi bi-exclamation-triangle-fill text-danger me-2"></i><span data-lang-key="permissionDeniedTitle">ไม่ได้รับอนุญาต</span></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <p data-lang-key="permissionDeniedBody">คุณไม่มีสิทธิ์จองห้องนี้ กรุณาติดต่อเจ้าหน้าที่</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-primary" data-bs-dismiss="modal" data-lang-key="ok">ตกลง</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="bookingSuccessModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title"><i class="bi bi-check-circle-fill text-success me-2"></i><span data-lang-key="bookingSuccessTitle">ทำการจองเสร็จเรียบร้อย</span></h5>
+        </div>
+        <div class="modal-body">
+          <p data-lang-key="bookingSuccessBody">กรุณามาก่อนเวลาจอง หากไม่มาเกินเวลาที่จอง 15-30 นาที เจ้าหน้าที่ขอยกเลิกสิทธิ์การจองโดยไม่แจ้งล่วงหน้า</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-primary" data-bs-dismiss="modal" data-lang-key="ok">ตกลง</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="nbuBookingModal" tabindex="-1">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable"><div class="modal-content">
+        <div class="modal-header">
+            <h5 class="modal-title" id="nbuBookingModalTitle" data-lang-key="bookingFormTitle">แบบฟอร์มการจองห้อง</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+            <form id="nbuBookingForm" novalidate>
+                <input type="hidden" id="nbu_room_name">
+                <input type="hidden" id="nbu_username">
+                <input type="hidden" id="nbu_edit_row_index" value="">
+
+                <div id="nbu_poster_display_container" class="text-center mb-3 d-none">
+                    <h6 class="text-primary"><i class="bi bi-image"></i> <span data-lang-key="activityPoster">โปสเตอร์กิจกรรม</span></h6>
+                    <img id="nbu_poster_display_image" src="" class="img-fluid rounded border" style="max-height: 300px;" alt="Poster">
+                    <hr>
+                </div>
+                
+                <div id="nbu_main_booker_section" class="d-none">
+                    <h5 class="text-primary"><i class="bi bi-person-check-fill"></i> <span data-lang-key="mainCoordinatorInfo">ข้อมูลผู้ประสานงานหลัก (ผู้จอง)</span></h5>
+                    <div class="p-3 border rounded bg-light mb-3">
+                        <div class="row">
+                            <div class="col-md-6 mb-3"><label class="form-label" data-lang-key="fullName">ชื่อ-นามสกุล</label><input type="text" class="form-control" id="nbu_main_fullName" readonly></div>
+                            <div class="col-md-6 mb-3"><label class="form-label" data-lang-key="status">สถานะ</label><input type="text" class="form-control" id="nbu_main_userStatus" readonly></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="nbu_people_field_container" class="mb-3 d-none">
+                  <label for="nbu_people" class="form-label fw-bold" data-lang-key="numberOfUsers">จำนวนผู้ใช้งาน (คน)</label>
+                  <input type="number" class="form-control" id="nbu_people" required min="1">
+                </div>
+
+                <div id="nbu_participants_section">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <h5 class="text-primary"><i class="bi bi-people-fill"></i> <span data-lang-key="participantsList">รายชื่อผู้เข้าร่วม</span> (<span id="participant-count">0</span>)</h5>
+                        <button type="button" class="btn btn-success btn-sm" id="add-participants-btn"><i class="bi bi-plus-circle"></i> <span data-lang-key="addParticipant">เพิ่มผู้เข้าร่วม</span></button>
+                    </div>
+                    <div id="participants-list-container" class="p-2 rounded" style="background-color: #f8f9fa; border: 1px solid #dee2e6; max-height: 280px; overflow-y: auto;">
+                    </div>
+                </div>
+                
+                <hr>
+                <h5 class="text-primary mt-3"><i class="bi bi-clock-fill"></i> <span data-lang-key="bookingInfo">ข้อมูลการจอง</span></h5>
+                <div class="row">
+                    <div class="col-md-6 mb-3">
+                      <label class="form-label" data-lang-key="bookingDate">วันที่จอง</label>
+                      <input type="text" class="form-control" id="nbu_date" readonly>
+                    </div>
+                     <div class="col-md-6 mb-3 d-none" id="nbu_course_field_container">
+                      <label class="form-label" for="nbu_course" data-lang-key="courseSubject">รายวิชา (สำหรับ Smart Classroom)</label>
+                      <input type="text" class="form-control" id="nbu_course" data-lang-key-placeholder="enterCourse" placeholder="ระบุรายวิชา...">
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label fw-bold" data-lang-key="startTimeHeader">เวลาเริ่ม</label>
+                        <div class="input-group">
+                            <select id="nbu_startTime_h" class="form-select" required></select>
+                            <span class="input-group-text">:</span>
+                            <select id="nbu_startTime_m" class="form-select" required></select>
+                        </div>
+                    </div>
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label fw-bold" data-lang-key="endTimeHeader">เวลาสิ้นสุด</label>
+                        <div class="input-group">
+                            <select id="nbu_endTime_h" class="form-select" required></select>
+                            <span class="input-group-text">:</span>
+                            <select id="nbu_endTime_m" class="form-select" required></select>
+                        </div>
+                    </div>
+                </div>
+                 <div class="mb-3">
+                    <label class="form-label" for="nbu_purpose" data-lang-key="purpose">วัตถุประสงค์</label>
+                    <select class="form-select" id="nbu_purpose" required>
+                      <option value="" disabled selected data-lang-key="selectPurpose">-- เลือกวัตถุประสงค์ --</option>
+                      <option data-lang-key="purposeStudy">เรียน</option>
+                      <option data-lang-key="purposeMovie">ชมภาพยนตร์</option>
+                      <option data-lang-key="purposeMeeting">ประชุม</option>
+                      <option data-lang-key="purposeTutoring">อ่านหนังสือสอบ/ติวข้อสอบ</option>
+                      <option data-lang-key="purposeWork">ถ่ายงาน</option>
+                      <option data-lang-key="purposeSeminar">สัมมนา</option>
+                    </select>
+                </div>
+                <div class="mb-3"><label class="form-label" data-lang-key="remarks">หมายเหตุ</label><textarea class="form-control" id="nbu_remarks" rows="2" data-lang-key-placeholder="optional" placeholder="(ไม่บังคับ)"></textarea></div>
+            </form>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-lang-key="close">ปิด</button>
+          <button type="button" class="btn btn-primary" id="submit-nbu-booking-btn" data-lang-key="submitBookingRequest">ส่งคำขอจอง</button>
+        </div>
+    </div></div>
+  </div>
+
+  <div class="modal fade" id="smartClassroomLoginModal" tabindex="-1">
+    <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable"><div class="modal-content">
+        <div class="modal-header">
+            <h5 class="modal-title">แบบฟอร์มการจอง: Smart Classroom</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+            <form id="smartClassroomLoginForm" novalidate>
+                <input type="hidden" id="sc_username">
+                
+                <h5 class="text-primary"><i class="bi bi-person-check-fill"></i> ข้อมูลผู้ประสานงานหลัก (ผู้จอง)</h5>
+                <div class="p-3 border rounded bg-light mb-4">
+                    <div class="row">
+                        <div class="col-md-6 mb-2">
+                            <label class="form-label small">ชื่อ-นามสกุล</label>
+                            <div id="sc_main_fullName" class="form-control-plaintext"></div>
+                        </div>
+                        <div class="col-md-6 mb-2">
+                            <label class="form-label small">สถานะ</label>
+                            <div id="sc_main_userStatus" class="form-control-plaintext"></div>
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="col-md-6 mb-2">
+                            <label class="form-label small">คณะ/สำนัก</label>
+                            <div id="sc_main_faculty" class="form-control-plaintext"></div>
+                        </div>
+                        <div class="col-md-6 mb-2">
+                            <label class="form-label small">สาขาวิชา/แผนก</label>
+                            <div id="sc_main_major" class="form-control-plaintext"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mb-3">
+                  <label for="sc_people" class="form-label fw-bold" data-lang-key="numberOfUsers">จำนวนผู้ใช้งาน (คน)</label>
+                  <input type="number" class="form-control" id="sc_people" required min="1">
+                </div>
+
+                <hr>
+                <h5 class="text-primary mt-3"><i class="bi bi-clock-fill"></i> ข้อมูลการจอง</h5>
+                <div class="row">
+                    <div class="col-md-6 mb-3">
+                      <label class="form-label">วันที่จอง</label>
+                      <input type="text" class="form-control" id="sc_date" readonly>
+                    </div>
+                     <div class="col-md-6 mb-3">
+                      <label class="form-label" for="sc_course" data-lang-key="courseSubject">รายวิชา (สำหรับ Smart Classroom)</label>
+                      <input type="text" class="form-control" id="sc_course" data-lang-key-placeholder="enterCourse" placeholder="ระบุรายวิชา...">
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label fw-bold">เวลาเริ่ม</label>
+                        <div class="input-group">
+                            <select id="sc_startTime_h" class="form-select" required></select>
+                            <span class="input-group-text">:</span>
+                            <select id="sc_startTime_m" class="form-select" required></select>
+                        </div>
+                    </div>
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label fw-bold">เวลาสิ้นสุด</label>
+                        <div class="input-group">
+                            <select id="sc_endTime_h" class="form-select" required></select>
+                            <span class="input-group-text">:</span>
+                            <select id="sc_endTime_m" class="form-select" required></select>
+                        </div>
+                    </div>
+                </div>
+                 <div class="mb-3">
+                    <label class="form-label" for="sc_purpose_select">วัตถุประสงค์</label>
+                    <select class="form-select" id="sc_purpose_select" required>
+                      <option value="" disabled selected>-- เลือกวัตถุประสงค์ --</option>
+                      <option>เรียน</option>
+                      <option>ประชุม</option>
+                      <option>สัมมนา</option>
+                      <option value="อื่นๆ">อื่นๆ (โปรดระบุ)</option>
+                    </select>
+                    <textarea class="form-control d-none mt-2" id="sc_purpose_other" rows="2" placeholder="กรุณาระบุวัตถุประสงค์อื่นๆ"></textarea>
+                </div>
+                <div class="mb-3"><label class="form-label">หมายเหตุ</label><textarea class="form-control" id="sc_remarks" rows="2" placeholder="(ไม่บังคับ)"></textarea></div>
+            </form>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ปิด</button>
+          <button type="button" class="btn btn-primary" id="submit-smart-classroom-login-btn">ส่งคำขอจอง</button>
+        </div>
+    </div></div>
+  </div>
+
+  <div class="modal fade" id="participant-count-modal" tabindex="-1">
+    <div class="modal-dialog modal-sm modal-dialog-centered">
+        <div class="modal-content">
+        <div class="modal-header">
+            <h5 class="modal-title" data-lang-key="addParticipantCount">เพิ่มจำนวนผู้เข้าร่วม</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+            <label for="add-participant-count" class="form-label" data-lang-key="selectNumberToAdd">เลือกจำนวนที่ต้องการเพิ่ม:</label>
+            <select id="add-participant-count" class="form-select"></select>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-lang-key="cancel">ยกเลิก</button>
+            <button type="button" class="btn btn-primary" id="confirm-add-participants-btn" data-lang-key="confirm">ยืนยัน</button>
+        </div>
+        </div>
+    </div>
+  </div>
+
+  <template id="participant-template">
+      <div class="participant-entry row gx-2 gy-2 align-items-center p-2 mb-2 bg-white border rounded">
+          <div class="col-md-3"><input type="text" class="form-control form-control-sm" data-lang-key-placeholder="firstName" placeholder="ชื่อ" name="p_firstName" required></div>
+          <div class="col-md-3"><input type="text" class="form-control form-control-sm" data-lang-key-placeholder="lastName" placeholder="นามสกุล" name="p_lastName" required></div>
+          <div class="col-md-3"><select class="form-select form-select-sm" name="p_userStatus" required></select></div>
+          <div class="col-md-3"><select class="form-select form-select-sm" name="p_faculty" required></select></div>
+          <div class="col-12 col-md-4"><select class="form-select form-select-sm" name="p_major" required></select><input type="text" class="form-control form-control-sm d-none mt-1" name="p_major_text" data-lang-key-placeholder="enterDeptName" placeholder="ระบุแผนก..." required></div>
+          <div class="col-auto ms-auto"><button type="button" class="btn btn-outline-danger btn-sm remove-participant-btn"><i class="bi bi-trash-fill"></i></button></div>
+      </div>
+  </template>
+
+  <script src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-datepicker/1.10.0/js/bootstrap-datepicker.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-datepicker/1.10.0/locales/bootstrap-datepicker.th.min.js"></script>
+  
+  <script>
+    // ดักจับ Event การคลิกจอง Smart Classroom สำหรับฝั่ง Login ข้ามไฟล์
+    document.addEventListener('click', function(e) {
+      const specialBtn = e.target.closest('.book-special-room-btn');
+      if (specialBtn && specialBtn.dataset.room === 'Smart Classroom') {
+         e.preventDefault();
+         e.stopPropagation(); // หยุดการทำงานของ Event ที่จะทะลุไปเปิด Modal
+         
+         const lang = sessionStorage.getItem('lang') || 'th';
+         Swal.fire({
+            icon: 'info',
+            title: lang === 'en' ? 'Contact Librarian' : 'กรุณาติดต่อบรรณารักษ์',
+            text: lang === 'en' ? 'Please contact the librarian to book this room.' : 'กรุณาติดต่อบรรณารักษ์ เพื่อทำการจองห้อง',
+            confirmButtonText: 'OK'
+         });
+      }
+    }, true);
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+  <script>
+    // เปลี่ยนหน้าหลัก: ถ้าเบราว์เซอร์บล็อก (เช่น Safari/iOS เมื่อสิทธิ์จากการคลิกหมด) แสดงปุ่มให้กดแทนการค้าง
+    function nbuGoTop(url) {
+      try { window.top.location.replace(url); return; } catch (e) {}
+      var box = document.createElement('div');
+      box.setAttribute('style', 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:2147483647;background:rgba(255,255,255,.96);display:flex;align-items:center;justify-content:center;');
+      box.innerHTML = '<a href="' + String(url).replace(/"/g, '&quot;') + '" target="_top" style="background:#0d6efd;color:#fff;padding:14px 28px;border-radius:10px;font-size:1.2rem;text-decoration:none;font-family:Sarabun,sans-serif;">กลับไปหน้าเข้าสู่ระบบ</a>';
+      document.body.appendChild(box);
+    }
+
+    // =====================================================================
+    // SECURE RPC: ทุกการเรียก server ส่งผ่าน secureCall พร้อม session token
+    // ใช้ secureRun.withSuccessHandler(...).ชื่อฟังก์ชัน(...) แทน google.script.run
+    // =====================================================================
+    const secureRun = (function () {
+      function getToken() {
+        return (window.SERVER_SESSION && window.SERVER_SESSION.token) || window.SESSION_TOKEN || '';
+      }
+      function getLang() {
+        try { return sessionStorage.getItem('lang') || localStorage.getItem('language') || 'th'; } catch (e) { return 'th'; }
+      }
+      function handleSessionExpired() {
+        if (window.__sessionExpiredShown) return;
+        window.__sessionExpiredShown = true;
+        const en = getLang() === 'en';
+        const goLogin = () => google.script.run
+          .withSuccessHandler(url => { if (url) nbuGoTop(url.split('?')[0]); })
+          .getWebAppUrl();
+        if (window.Swal) {
+          Swal.fire({
+            icon: 'warning',
+            title: en ? 'Session Expired' : 'เซสชันหมดอายุ',
+            text: en ? 'Please login again.' : 'กรุณาเข้าสู่ระบบใหม่อีกครั้ง',
+            confirmButtonText: en ? 'Go to Login' : 'กลับไปหน้าล็อกอิน',
+            allowOutsideClick: false
+          }).then(goLogin);
+        } else {
+          goLogin();
+        }
+      }
+      function make(success, failure, userObj) {
+        return new Proxy({}, {
+          get: function (_, prop) {
+            if (prop === 'withSuccessHandler') return h => make(h, failure, userObj);
+            if (prop === 'withFailureHandler') return h => make(success, h, userObj);
+            if (prop === 'withUserObject') return o => make(success, failure, o);
+            if (typeof prop !== 'string' || prop === 'then') return undefined;
+            return function () {
+              const args = Array.prototype.slice.call(arguments);
+              let runner = google.script.run.withFailureHandler(function (err, uo) {
+                const msg = (err && err.message) ? err.message : String(err);
+                if (msg.indexOf('SESSION_EXPIRED') !== -1 || msg.indexOf('FORBIDDEN') !== -1) {
+                  handleSessionExpired();
+                  return;
+                }
+                if (failure) failure(err, uo); else console.error(err);
+              });
+              if (success) runner = runner.withSuccessHandler(success);
+              if (userObj !== undefined) runner = runner.withUserObject(userObj);
+              runner.secureCall(getToken(), prop, args);
+            };
+          }
+        });
+      }
+      return make();
+    })();
+
+  let countdownInterval;
+  let autoRefreshInterval;
+  let slotCountdownInterval;
+  let dateTimeInterval;
+  let participantFormData = { faculties: [], userStatuses: [] };
+
+  // Declare modal variables in the global scope
+  let nbuBookingModal;
+  let registerModal;
+  let smartClassroomLoginModal;
+  let loginBookingModal;
+  let loginAuthModal;
+  let permissionDeniedModal;
+  let bookingSuccessModal;
+  let participantCountModal;
+
+  const translations = {
+    th: {
+      login: 'Login',
+      viewStatusAndBook: 'ดูสถานะและจองห้อง',
+      register: 'สมัครสมาชิก',
+      forgotPassword: 'ลืมรหัสผ่าน?',
+      qrLogin: 'เข้าสู่ระบบด้วย QR Code (สแกนจากมือถือ)',
+      qrLoginTitle: 'เข้าสู่ระบบด้วย QR Code',
+      orText: 'หรือ',
+      scanToBookOnPhone: 'หรือสแกนเพื่อจองห้องนี้บนมือถือ',
+      currentRoomStatusTitle: 'ตารางสถานะห้องปัจจุบัน',
+      refresh: 'รีเฟรช',
+      statusFilterLabel: 'สถานะ:',
+      all: 'ทั้งหมด',
+      availableRooms: 'ห้องว่าง',
+      floorFilterLabel: 'ค้นหาชั้น:',
+      roomHeader: 'ห้อง',
+      statusHeader: 'สถานะ',
+      bookerHeader: 'ผู้จอง',
+      startTimeHeader: 'เวลาเริ่ม',
+      endTimeHeader: 'เวลาสิ้นสุด',
+      timeLeftHeader: 'เหลือเวลา',
+      viewDailyScheduleTitle: 'ดูตารางและเวลาว่างในแต่ละวัน',
+      selectDateLabel: 'เลือกวันที่:',
+      clickToSelectDate: 'คลิกเพื่อเลือกวันที่',
+      refreshData: 'Refresh ข้อมูล',
+      selectDatePrompt: 'กรุณาเลือกวันที่เพื่อดูตารางการจองและเวลาที่ว่าง',
+      backToLogin: 'กลับไปหน้า Login',
+      firstName: 'ชื่อ',
+      lastName: 'นามสกุล',
+      birthdate: 'วันเกิด',
+      day: 'วันที่',
+      month: 'เดือน',
+      yearBE: 'ปี (พ.ศ.)',
+      userStatus: 'สถานะผู้ใช้',
+      selectStatus: '-- เลือกสถานะ --',
+      student: 'นักศึกษา',
+      teacher: 'อาจารย์',
+      staff: 'บุคลากร',
+      outsider: 'บุคคลภายนอก',
+      facultyOffice: 'คณะ/สำนัก',
+      selectFacultyOffice: '-- เลือกคณะ/สำนัก --',
+      majorDept: 'สาขาวิชา/แผนก',
+      selectMajor: '-- เลือกสาขา --',
+      enterDeptName: 'กรอกชื่อแผนก',
+      personalId: 'รหัสประจำตัว',
+      lineNotifTitle: 'เปิดใช้งานระบบแจ้งเตือนผ่าน Line',
+      lineNotifScan: 'สแกนหรือ เพิ่มเพื่อนด้วย ID Line : ',
+      lineNotifInstruction: 'หากเพิ่มเพื่อนแล้ว ให้กดสมัครสมาชิกที่ฟอร์มนี้ก่อน เข้าไปที่หน้า Chat ใน Line  แล้วพิมพ์ Username หรือ รหัสประจำตัว ที่หน้า Chat เพื่อเปิดใช้งานระบบแจ้งเตือน',
+      close: 'ปิด',
+      selectBookingTimeTitle: 'เลือกเวลาจองห้อง',
+      loadingSchedule: 'กำลังโหลดข้อมูลเวลาว่าง...',
+      identityVerificationTitle: 'ยืนยันตัวตนเพื่อจอง',
+      loginToContinue: 'กรุณาเข้าสู่ระบบเพื่อดำเนินการจองต่อ',
+      loginAndBook: 'เข้าสู่ระบบและจอง',
+      bookingFormTitle: 'แบบฟอร์มการจองห้อง',
+      date: 'วันที่',
+      numberOfUsers: 'จำนวนผู้ใช้งาน (คน)',
+      purpose: 'วัตถุประสงค์การใช้งาน',
+      remarks: 'หมายเหตุ',
+      optional: '(ไม่บังคับ)',
+      cancel: 'ยกเลิก',
+      submitBookingRequest: 'ส่งคำขอจอง',
+      permissionDeniedTitle: 'ไม่ได้รับอนุญาต',
+      permissionDeniedBody: 'คุณไม่มีสิทธิ์จองห้องนี้ กรุณาติดต่อเจ้าหน้าที่',
+      ok: 'ตกลง',
+      bookingSuccessTitle: 'ทำการจองเสร็จเรียบร้อย',
+      bookingSuccessBody: 'กรุณามาก่อนเวลาจอง หากไม่มาเกินเวลาที่จอง 15-30 นาที เจ้าหน้าที่ขอยกเลิกสิทธิ์การจองโดยไม่แจ้งล่วงหน้า',
+      activityPoster: 'โปสเตอร์กิจกรรม',
+      mainCoordinatorInfo: 'ข้อมูลผู้ประสานงานหลัก (ผู้จอง)',
+      fullName: 'ชื่อ-นามสกุล',
+      status: 'สถานะ',
+      participantsList: 'รายชื่อผู้เข้าร่วม',
+      addParticipant: 'เพิ่มผู้เข้าร่วม',
+      bookingInfo: 'ข้อมูลการจอง',
+      bookingDate: 'วันที่จอง',
+      courseSubject: 'รายวิชา (สำหรับ Smart Classroom)',
+      enterCourse: 'ระบุรายวิชา...',
+      selectPurpose: '-- เลือกวัตถุประสงค์ --',
+      purposeStudy: 'เรียน',
+      purposeMovie: 'ชมภาพยนตร์',
+      purposeMeeting: 'ประชุม',
+      purposeTutoring: 'อ่านหนังสือสอบ/ติวข้อสอบ',
+      purposeWork: 'ถ่ายงาน',
+      purposeSeminar: 'สัมมนา',
+      addParticipantCount: 'เพิ่มจำนวนผู้เข้าร่วม',
+      selectNumberToAdd: 'เลือกจำนวนที่ต้องการเพิ่ม:',
+      confirm: 'ยืนยัน',
+      specialRoomNotice: 'ห้อง NBU Theater และ ห้อง Smart Classroom สงวนสิทธิ์ให้กับอาจารย์เพื่อใช้ในการเรียนการสอนเท่านั้น',
+      processing: 'กำลังดำเนินการ...',
+      loading: 'กำลังโหลด...',
+      contactLibrarianForReset: 'กรุณาติดต่อบรรณารักษ์เพื่อทำการรีเซ็ตรหัสผ่าน',
+      contactLibrarianForRegister: 'หากต้องการสมัครสมาชิก กรุณาติดต่อบรรณารักษ์',
+      loadingRoomStatus: 'กำลังโหลดสถานะห้อง...',
+      noRoomsFound: 'ไม่พบห้องตามเงื่อนไขที่เลือก',
+      noRoomDataForFloor: 'ไม่พบข้อมูลห้องสำหรับชั้นที่เลือก',
+      serviceClosed: 'Closed',
+      systemClosed: 'ปิดทำการ',
+      available: 'ว่าง',
+      inUse: 'กำลังใช้งานอยู่',
+      pendingApproval: 'รออนุมัติ',
+      timeUp: 'หมดเวลาแล้ว',
+      tempClosed: 'ห้องนี้ปิดให้บริการชั่วคราว',
+      bookingQueueToday: 'คิวการจองสำหรับวันนี้',
+      noQueueToday: 'ไม่มีคิวจองสำหรับวันนี้',
+      bookSpecialRoom: 'จองห้องสำหรับกิจกรรม',
+      specialRoomUser: 'สำหรับนักศึกษา, อาจารย์ และบุคลากร',
+      bookThisRoom: 'จองห้อง',
+      selectTimeToBook: 'คลิกเลือกเวลาที่ต้องการจอง',
+      noAvailableSlots: 'ไม่มีช่วงเวลาว่างเหลือในวันนี้',
+      loadingTimeSlots: 'กำลังโหลดข้อมูลเวลาว่าง...',
+      floor: 'ชั้น',
+      allFloors: 'ทุกชั้น',
+      currentTime: 'เวลาปัจจุบัน:',
+      dayNames: ["อาทิตย์", "จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์"],
+      monthNames: ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"],
+      datePrefix: 'วัน',
+      dateSeparator: 'ที่',
+      yearPrefix: 'พ.ศ.',
+      approved: 'อนุมัติ',
+      completed: 'เรียบร้อย',
+      startsIn: 'เริ่มในอีก',
+      hourUnit: 'ชม.',
+      minuteUnit: 'นาที',
+      clickToBook: '(คลิกเพื่อจอง)',
+      bookingRule2h30: 'สามารถจองได้ 1 ครั้งต่อวัน ใช้ได้ครั้งละ 2 ชั่วโมง 30 นาที',
+      bookingRule2h: 'สามารถจองได้ 1 ครั้งต่อวัน ใช้ได้ครั้งละ 2 ชั่วโมง',
+      bookingRuleSpecial: 'ห้องพิเศษสามารถจองได้ตามช่วงเวลาที่จัดสรรโดยเจ้าหน้าที่',
+      endTimeAfterStart: 'เวลาสิ้นสุดต้องอยู่หลังเวลาเริ่ม',
+      durationExceeded2h30: 'ระยะเวลาการจองต้องไม่เกิน 2 ชั่วโมง 30 นาที',
+      durationExceeded2h: 'ระยะเวลาการจองต้องไม่เกิน 2 ชั่วโมง',
+      pleaseEnterPurpose: 'กรุณาระบุวัตถุประสงค์การใช้งาน',
+      pleaseEnterUserCount: 'กรุณากรอกจำนวนผู้ใช้งาน',
+      userCountMin: 'จำนวนผู้ใช้งานต้องไม่ต่ำกว่า 1 คน',
+      addAtLeastOneParticipant: 'กรุณาเพิ่มรายชื่อผู้เข้าร่วมอย่างน้อย 1 คน',
+      editBookingInfo: 'แก้ไขข้อมูลการจอง',
+      saveParticipantChanges: 'บันทึกการแก้ไขรายชื่อ',
+      refreshingData: 'กำลังรีเฟรชข้อมูล...',
+      refreshingStatus: 'กำลังรีเฟรชสถานะห้อง...',
+      serverError: 'ไม่ได้รับการตอบกลับจากเซิร์ฟเวอร์',
+      connectionFailed: 'การเชื่อมต่อล้มเหลว: ',
+      correctTimeSelection: 'กรุณาแก้ไขเวลาที่เลือกให้ถูกต้อง',
+    },
+    en: {
+      login: 'Login',
+      viewStatusAndBook: 'View Status & Book a Room',
+      register: 'Register',
+      forgotPassword: 'Forgot Password?',
+      qrLogin: 'Sign in with QR code (scan with phone)',
+      qrLoginTitle: 'Sign in with QR code',
+      orText: 'or',
+      scanToBookOnPhone: 'Or scan to book this room on your phone',
+      currentRoomStatusTitle: 'Current Room Status',
+      refresh: 'Refresh',
+      statusFilterLabel: 'Status:',
+      all: 'All',
+      availableRooms: 'Available',
+      floorFilterLabel: 'Filter by Floor:',
+      roomHeader: 'Room',
+      statusHeader: 'Status',
+      bookerHeader: 'Booked by',
+      startTimeHeader: 'Start Time',
+      endTimeHeader: 'End Time',
+      timeLeftHeader: 'Time Left',
+      viewDailyScheduleTitle: 'View Daily Schedule and Availability',
+      selectDateLabel: 'Select Date:',
+      clickToSelectDate: 'Click to select a date',
+      refreshData: 'Refresh Data',
+      selectDatePrompt: 'Please select a date to view the booking schedule and available times.',
+      backToLogin: 'Back to Login',
+      firstName: 'First Name',
+      lastName: 'Last Name',
+      birthdate: 'Date of Birth',
+      day: 'Day',
+      month: 'Month',
+      yearBE: 'Year (B.E.)',
+      userStatus: 'User Status',
+      selectStatus: '-- Select Status --',
+      student: 'Student',
+      teacher: 'Teacher',
+      staff: 'Staff',
+      outsider: 'Outsider',
+      facultyOffice: 'Faculty/Office',
+      selectFacultyOffice: '-- Select Faculty/Office --',
+      majorDept: 'Major/Department',
+      selectMajor: '-- Select Major --',
+      enterDeptName: 'Enter department name',
+      personalId: 'Personal ID',
+      lineNotifTitle: 'Activate Line Notification System',
+      lineNotifScan: 'Scan or add friend with Line ID: ',
+      lineNotifInstruction: 'After adding, first submit this registration form. Then, go to the Line chat and type your Username or Personal ID to activate notifications.',
+      close: 'Close',
+      selectBookingTimeTitle: 'Select Booking Time',
+      loadingSchedule: 'Loading available times...',
+      identityVerificationTitle: 'Identity Verification to Book',
+      loginToContinue: 'Please log in to continue booking.',
+      loginAndBook: 'Login and Book',
+      bookingFormTitle: 'Booking Form',
+      date: 'Date',
+      numberOfUsers: 'Number of Users (people)',
+      purpose: 'Purpose of Use',
+      remarks: 'Remarks',
+      optional: '(Optional)',
+      cancel: 'Cancel',
+      submitBookingRequest: 'Submit Booking Request',
+      permissionDeniedTitle: 'Permission Denied',
+      permissionDeniedBody: 'You do not have permission to book this room. Please contact an officer.',
+      ok: 'OK',
+      bookingSuccessTitle: 'Booking Successful',
+      bookingSuccessBody: 'Please arrive before the booking time. If you are more than 15-30 minutes late, the staff reserves the right to cancel your booking without prior notice.',
+      activityPoster: 'Activity Poster',
+      mainCoordinatorInfo: 'Main Coordinator Information (Booker)',
+      fullName: 'Full Name',
+      status: 'Status',
+      participantsList: 'List of Participants',
+      addParticipant: 'Add Participant',
+      bookingInfo: 'Booking Information',
+      bookingDate: 'Booking Date',
+      courseSubject: 'Course (for Smart Classroom)',
+      enterCourse: 'Enter course...',
+      selectPurpose: '-- Select Purpose --',
+      purposeStudy: 'Study',
+      purposeMovie: 'Watch Movie',
+      purposeMeeting: 'Meeting',
+      purposeTutoring: 'Tutoring/Exam Review',
+      purposeWork: 'Project Work',
+      purposeSeminar: 'Seminar',
+      addParticipantCount: 'Add Number of Participants',
+      selectNumberToAdd: 'Select number to add:',
+      confirm: 'Confirm',
+      specialRoomNotice: 'NBU Theater and Smart Classroom are reserved for teachers for instructional purposes only.',
+      processing: 'Processing...',
+      loading: 'Loading...',
+      contactLibrarianForReset: 'Please contact a librarian to reset your password.',
+      contactLibrarianForRegister: 'To register, please contact the librarian.',
+      loadingRoomStatus: 'Loading room status...',
+      noRoomsFound: 'No rooms found matching the selected criteria.',
+      noRoomDataForFloor: 'No room data found for the selected floor.',
+      serviceClosed: 'Closed',
+      systemClosed: 'Closed',
+      available: 'Available',
+      inUse: 'In Use',
+      pendingApproval: 'Pending',
+      timeUp: 'Time is up',
+      tempClosed: 'This room is temporarily closed.',
+      bookingQueueToday: 'Booking Queue for Today',
+      noQueueToday: 'No booking queue for today.',
+      bookSpecialRoom: 'Book for an Activity',
+      specialRoomUser: 'For students, teachers, and staff',
+      bookThisRoom: 'Book Room',
+      selectTimeToBook: 'Click to select a booking time',
+      noAvailableSlots: 'No available time slots left for today.',
+      loadingTimeSlots: 'Loading time slots...',
+      floor: 'Floor',
+      allFloors: 'All Floors',
+      currentTime: 'Current Time:',
+      dayNames: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+      monthNames: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+      datePrefix: '',
+      dateSeparator: '',
+      yearPrefix: '',
+      approved: 'Approved',
+      completed: 'Completed',
+      startsIn: 'Starts in',
+      hourUnit: 'hr',
+      minuteUnit: 'min',
+      clickToBook: '(Click to book)',
+      bookingRule2h30: 'Can book once per day, for a maximum of 2 hours and 30 minutes.',
+      bookingRule2h: 'Can book once per day, for a maximum of 2 hours.',
+      bookingRuleSpecial: 'Special rooms can be booked according to time slots allocated by staff.',
+      endTimeAfterStart: 'End time must be after start time.',
+      durationExceeded2h30: 'Booking duration cannot exceed 2 hours and 30 minutes.',
+      durationExceeded2h: 'Booking duration cannot exceed 2 hours.',
+      pleaseEnterPurpose: 'Please specify the purpose of use.',
+      pleaseEnterUserCount: 'Please enter the number of users.',
+      userCountMin: 'Number of users must be at least 1.',
+      addAtLeastOneParticipant: 'Please add at least one participant.',
+      editBookingInfo: 'Edit Booking Information',
+      saveParticipantChanges: 'Save Participant Changes',
+      refreshingData: 'Refreshing data...',
+      refreshingStatus: 'Refreshing room status...',
+      serverError: 'No response from server',
+      connectionFailed: 'Connection failed: ',
+      correctTimeSelection: 'Please correct the selected time.',
+    }
+  };
+
+  const facultyTranslations = {
+    "คณะเทคโนโลยีสารสนเทศและนวัตกรรมดิจิทัล": "Faculty of Information Technology and Digital Innovation",
+    "คณะนิเทศศาสตร์": "Faculty of Communication Arts",
+    "คณะบริหารธุรกิจ": "Faculty of Business Administration",
+    "คณะพยาบาลศาสตร์": "Faculty of Nursing",
+    "คณะรัฐศาสตร์": "Faculty of Political Science",
+    "คณะศิลปศาสตร์": "Faculty of Liberal Arts",
+    "คณะศึกษาศาสตร์": "Faculty of Education",
+    "คณะวิทยาลัยนานาชาติจีน": "International Chinese College",
+    "สำนักกิจการนักศึกษา": "Student Affairs Office",
+    "สำนักเทคโนโลยีสารสนเทศ": "Information Technology Office",
+    "สำนักบริการการศึกษา": "Educational Services Office",
+    "สำนักบริหาร": "Administration Office",
+    "สำนักวิจัย": "Research Office",
+    "สำนักวิชาการและประกันคุณภาพการศึกษา": "Academic Affairs and Quality Assurance Office",
+    "สำนักหอสมุด": "Library Office",
+    "สำนักอธิการบดี": "Office of the President"
+  };
+
+  const majorTranslations = {
+    "สาขาวิชาเทคโนโลยีธุรกิจดิจิทัล": "Digital Business Technology",
+    "สาขาวิชาเทคโนโลยีสารสนเทศและนวัตกรรมดิจิทัล": "Information Technology and Digital Innovation",
+    "สาขาวิชานวัตกรรมดิจิทัลและสื่อศิลป์": "Digital Innovation and Media Arts",
+    "สาขาวิชาวิศวกรรมความปลอดภัย": "Safety Engineering",
+    "สาขาวิชาภาพยนตร์และวิทยุ-โทรทัศน์ดิจิทัล": "Film and Digital Broadcasting",
+    "สาขาวิชาการสื่อสารการตลาดและคอนเทนต์ดิจิทัล": "Marketing Communication and Digital Content",
+    "สาขาวิชานิเทศศาสตร์ดิจิทัล": "Digital Communication Arts",
+    "สาขาวิชาการบัญชี": "Accounting",
+    "สาขาวิชาการตลาดดิจิทัล": "Digital Marketing",
+    "สาขาวิชาการจัดการ": "Management",
+    "สาขาวิชาการจัดการโลจิสติกส์และโซ่อุปทาน": "Logistics and Supply Chain Management",
+    "สาขาวิชาบริหารธุรกิจ": "Business Administration",
+    "สาขาวิชานวัตกรรมการจัดการ": "Management Innovation",
+    "หลักสูตรบริหารธุรกิจมหาบัณฑิต สาขาวิชาการจัดการ": "MBA in Management",
+    "หลักสูตรปรัชญาดุษฎีบัณฑิต สาขาวิชาการจัดการ": "Ph.D. in Management",
+    "สาขาวิชาพยาบาลศาสตร์": "Nursing",
+    "สาขาวิชารัฐประศาสนศาสตร์": "Public Administration",
+    "สาขาวิชานิติศาสตร์": "Law",
+    "สาขาวิชาการเมืองการปกครอง": "Politics and Government",
+    "หลักสูตรรัฐประศาสนศาสตรมหาบัณฑิต สาขาวิชาการการจัดการภาครัฐและเอกชน": "MPA in Public and Private Management",
+    "หลักสูตรปรัชญาดุษฎีบัณฑิต สาขาวิชารัฐประศาสนศาสตร์": "Ph.D. in Public Administration",
+    "สาขาวิชาธุรกิจการบินและนวัตกรรมการบริการ": "Aviation Business and Service Innovation",
+    "สาขาวิชาภาษาอังกฤษธุรกิจสากล": "Global Business English",
+    "สาขาวิชาภาษาไทยเพื่อการสื่อสาร": "Thai for Communication",
+    "สาขาวิชาภาษาจีนธุรกิจ": "Business Chinese",
+    "สาขาวิชาการจัดการท่องเที่ยวและงานอีเวนต์": "Tourism and Event Management",
+    "สาขาวิชาการจัดการโรงแรมและการประกอบอาหาร": "Hotel and Culinary Management",
+    "หลักสูตรศิลปศาสตรมหาบัณฑิต สาขาวิชาการพัฒนาธุรกิจและทุนมนุษย์": "MA in Business and Human Capital Development",
+    "หลักสูตรศิลปศาสตรมหาบัณฑิต สาขาวิชาภาษาอังกฤษศึกษา": "MA in English Studies",
+    "หลักสูตรปรัชญาดุษฎีบัณฑิต สาขาวิชาการพัฒนาธุรกิจและทุนมนุษย์": "Ph.D. in Business and Human Capital Development",
+    "หลักสูตรปรัชญาดุษฎีบัณฑิต สาขาวิชาภาษาอังกฤษศึกษา": "Ph.D. in English Studies",
+    "สาขาวิชาการศึกษาปฐมวัย": "Early Childhood Education",
+    "สาขาวิชาพลศึกษาและวิทยาศาสตร์การกีฬา": "Physical Education and Sports Science",
+    "สาขาวิชากีฬา พลศึกษา และนันทนาการ": "Sports, Physical Education, and Recreation",
+    "สาขาวิชาเทคโนโลยีและนวัตกรรมการศึกษา": "Educational Technology and Innovation",
+    "หลักสูตรประกาศนียบัตรบัณฑิตวิชาชีพครู": "Graduate Diploma in Teaching Profession",
+    "หลักสูตรศึกษาศาสตรมหาบัณฑิต สาขาวิชาการบริหารการศึกษา": "M.Ed. in Educational Administration",
+    "หลักสูตรศึกษาศาสตรมหาบัณฑิต สาขาวิชาหลักสูตรและการสอน": "M.Ed. in Curriculum and Instruction",
+    "หลักสูตรปรัชญาดุษฎีบัณฑิต สาขาวิชาการบริหารการศึกษา": "Ph.D. in Educational Administration"
+  };
+
+  let currentLang = localStorage.getItem('language') || 'th';
+
+  function switchLanguage(lang) {
+    if (!translations[lang]) return;
+    currentLang = lang;
+    localStorage.setItem('language', lang);
+
+    document.querySelectorAll('[data-lang-key]').forEach(el => {
+      const key = el.dataset.langKey;
+      if (translations[lang][key]) {
+        el.textContent = translations[lang][key];
+      }
+    });
+
+    document.querySelectorAll('[data-lang-key-placeholder]').forEach(el => {
+        const key = el.dataset.langKeyPlaceholder;
+        if(translations[lang][key]) {
+            el.placeholder = translations[lang][key];
+        }
+    });
+
+    document.querySelectorAll('[data-lang-key-title]').forEach(el => {
+        const key = el.dataset.langKeyTitle;
+        if(translations[lang][key]) {
+            el.title = translations[lang][key];
+        }
+    });
+    
+    const datepickerEl = $('#booking-search-date');
+    if (datepickerEl.data('datepicker')) {
+        datepickerEl.datepicker('destroy');
+    }
+    datepickerEl.datepicker({
+        format: "yyyy-mm-dd",
+        language: lang === 'th' ? 'th' : 'en',
+        autoclose: true,
+        todayHighlight: true,
+        orientation: "bottom auto"
+    }).on('changeDate', function(e) {
+        if ($(this).val()) getDailySchedule($(this).val());
+    });
+    
+    // Update all language switchers across the page
+    document.querySelectorAll('.language-switcher button').forEach(btn => {
+        if (btn.dataset.lang === lang) {
+            btn.classList.add('active', 'btn-secondary');
+            btn.classList.remove('btn-outline-secondary');
+        } else {
+            btn.classList.remove('active', 'btn-secondary');
+            btn.classList.add('btn-outline-secondary');
+        }
+    });
+
+    // Update dynamic select options for Faculties and Majors
+    document.querySelectorAll('select option').forEach(opt => {
+        const val = opt.getAttribute('value');
+        if (val && val !== "") {
+            if (lang === 'en') {
+                if (facultyTranslations[val]) opt.textContent = facultyTranslations[val];
+                else if (majorTranslations[val]) opt.textContent = majorTranslations[val];
+            } else {
+                if (facultyTranslations[val] || majorTranslations[val]) opt.textContent = val;
+            }
+        }
+    });
+
+    refreshAllBookingData(true);
+    updateDateTimeDisplay();
+  }
+  
+  const Toast = Swal.mixin({ toast: true, position: 'top-end', showConfirmButton: false, timer: 3000, timerProgressBar: true });
+
+  const showGlobalLoader = (titleKey = 'processing') => { 
+      const title = translations[currentLang][titleKey] || titleKey;
+      Swal.fire({ title, allowOutsideClick: false, didOpen: () => Swal.showLoading() }); 
+  };
+  const hideGlobalLoader = () => Swal.close();
+
+  function showNotification(messageKey, type = 'info') {
+      const message = translations[currentLang][messageKey] || messageKey;
+      Swal.fire({
+          title: message,
+          icon: type,
+          confirmButtonText: translations[currentLang]['ok'] || 'OK'
+      });
+  }
+  
+  function showToastNotification(messageKey, type = 'info') {
+      const message = translations[currentLang][messageKey] || messageKey;
+      Toast.fire({ icon: type, title: message });
+  }
+
+  function showLoading(element) {
+    element.disabled = true;
+    const loadingText = translations[currentLang]['loading'] || 'Loading...';
+    element.innerHTML = `<span class="spinner-border spinner-border-sm"></span> ${loadingText}`;
+  }
+
+  function hideLoading(element, originalText) {
+    element.disabled = false;
+    element.innerHTML = originalText;
+  }
+
+  function populateLoginMajors(faculty, selectedMajor = null) {
+      const majorSelect = document.getElementById('regMajor');
+      majorSelect.innerHTML = '<option>Loading...</option>';
+      secureRun.withSuccessHandler(majors => {
+        majorSelect.innerHTML = `<option value="">${translations[currentLang]['selectMajor'] || '-- Select Major --'}</option>`;
+        if (majors && majors.length > 0) {
+            majors.forEach(major => {
+              const displayText = currentLang === 'en' && majorTranslations[major] ? majorTranslations[major] : major;
+              majorSelect.innerHTML += `<option value="${major}">${displayText}</option>`;
+            });
+        }
+        if (selectedMajor) majorSelect.value = selectedMajor;
+      }).getMajors(faculty);
+  }
+
+  function startCountdownTimers() {
+      clearInterval(countdownInterval); 
+      const countdownElements = document.querySelectorAll('.countdown-timer');
+      countdownInterval = setInterval(() => {
+          countdownElements.forEach(el => {
+              const endTime = new Date(el.dataset.endTime);
+              const now = new Date();
+              const diff = endTime - now;
+              if (diff > 0) {
+                  const hours = Math.floor(diff / (1000 * 60 * 60));
+                  const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+                  const seconds = Math.floor((diff % (1000 * 60)) / 1000);
+                  const hUnit = translations[currentLang]['hourUnit'] || 'ชม.';
+                  const mUnit = translations[currentLang]['minuteUnit'] || 'นาที';
+                  el.textContent = `${hours} ${hUnit} ${minutes} ${mUnit} ${seconds} s`;
+              } else {
+                  el.textContent = translations[currentLang]['timeUp'] || "หมดเวลาแล้ว";
+                  el.classList.remove('countdown-timer');
+              }
+          });
+      }, 1000);
+  }
+
+  function updateDateTimeDisplay() {
+    const now = new Date();
+    const dayNames = translations[currentLang]['dayNames'];
+    const monthNames = translations[currentLang]['monthNames'];
+    
+    const dayName = dayNames[now.getDay()];
+    const day = now.getDate();
+    const month = monthNames[now.getMonth()];
+    
+    let dateString;
+    if (currentLang === 'th') {
+      const year = now.getFullYear() + 543;
+      dateString = `${translations[currentLang]['datePrefix']}${dayName}${translations[currentLang]['dateSeparator']} ${day} ${month} ${translations[currentLang]['yearPrefix']} ${year}`;
+    } else {
+      const year = now.getFullYear();
+      dateString = `${dayName}, ${month} ${day}, ${year}`;
+    }
+    
+    const dateEl = document.getElementById('current-thai-date');
+    if (dateEl) dateEl.textContent = dateString;
+
+    const timeString = now.toLocaleTimeString(currentLang === 'th' ? 'th-TH' : 'en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+    const timeEl = document.getElementById('current-time')
+    if (timeEl) timeEl.textContent = `${translations[currentLang]['currentTime']} ${timeString}`;
+  }
+
+  function populateFloorFilter() {
+    secureRun.withSuccessHandler(floors => {
+      const filterContainer = document.getElementById('floor-filter-buttons');
+      filterContainer.innerHTML = ''; 
+      const allFloorsText = translations[currentLang]['allFloors'] || 'ทุกชั้น';
+      filterContainer.innerHTML += `<button type="button" class="btn btn-primary active" data-floor="all">${allFloorsText}</button>`;
+      
+      if (floors && floors.length > 0) {
+        const floorText = translations[currentLang]['floor'] || 'ชั้น';
+        floors.forEach(floor => {
+          filterContainer.innerHTML += `<button type="button" class="btn btn-outline-primary" data-floor="${floor}">${floorText} ${floor}</button>`;
+        });
+      }
+    }).getFloors();
+  }
+  
+  function displayMarqueeMessage() {
+      const container = document.getElementById('marquee-container');
+      const textEl = document.getElementById('marquee-text');
+      secureRun.withSuccessHandler(messageDetails => {
+          if (messageDetails) {
+              textEl.textContent = messageDetails.message;
+              textEl.style.fontSize = messageDetails.fontSize;
+              textEl.style.color = messageDetails.fontColor;
+              textEl.style.fontFamily = messageDetails.fontFamily || 'Sarabun';
+              container.classList.remove('d-none');
+          } else {
+              container.classList.add('d-none');
+          }
+      }).getActiveMarqueeMessage();
+  }
+
+  function updateRoomStatuses(floor = 'all') {
+      const tbody = document.getElementById('room-status-tbody');
+      if(document.getElementById('room-status-container').classList.contains('d-none')) return;
+      
+      const statusFilterButton = document.querySelector('#status-filter-buttons .btn.active');
+      const statusFilter = statusFilterButton ? statusFilterButton.dataset.statusFilter : 'all';
+      
+      const loadingText = translations[currentLang]['loadingRoomStatus'] || 'กำลังโหลดสถานะห้อง...';
+      tbody.innerHTML = `<tr><td colspan="6"><div class="text-center p-4"><div class="spinner-border text-primary" role="status"></div><p class="mt-2 mb-0">${loadingText}</p></div></td></tr>`;
+      
+      secureRun
+          .withSuccessHandler(data => {
+              let tableHtml = '';
+              if (data && data.roomStatuses && data.roomStatuses.length > 0) {
+                  let roomDataToDisplay = data.roomStatuses;
+                  if (statusFilter === 'available') {
+                      roomDataToDisplay = roomDataToDisplay.filter(room => room.status === 'ว่าง');
+                  }
+
+                  const now = new Date();
+                  const closingTime = new Date();
+                  closingTime.setHours(17, 30, 0, 0);
+
+                  const timeStringToDate = (timeStr) => {
+                      const [hours, minutes] = timeStr.split(':').map(Number);
+                      const date = new Date(now);
+                      date.setHours(hours, minutes, 0, 0);
+                      return date;
+                  };
+
+                  roomDataToDisplay.forEach(room => {
+                      let statusBadge, user, countdown, startTime, endTime, rowClass, detailsHtml;
+                      
+                      const isSystemClosed = data.isHoliday || (now >= closingTime);
+
+                      if (room.bookingStatus === 'ปิด') {
+                          statusBadge = `<span class="badge rounded-pill bg-secondary-subtle text-secondary-emphasis py-2 px-3">${translations[currentLang]['serviceClosed']}</span>`;
+                          user = room.closureReason ? `<span class="text-danger small">${room.closureReason}</span>` : '<span class="text-muted">-</span>';
+                          startTime = '<span class="text-muted">-</span>';
+                          endTime = '<span class="text-muted">-</span>';
+                          countdown = '<span class="text-muted">-</span>';
+                          rowClass = 'table-secondary-light';
+
+                          let closureText = room.closureReason || translations[currentLang]['tempClosed'];
+                          if (room.closureEndTime) {
+                              closureText += ` (เปิด ${room.closureEndTime})`;
+                          }
+                          detailsHtml = `<div class="p-3 text-center text-muted"><i class="bi bi-slash-circle me-2"></i><strong>${closureText}</strong></div>`;
+                      
+                      } else if (isSystemClosed) { 
+                          statusBadge = `<span class="badge rounded-pill bg-danger-subtle text-danger-emphasis py-2 px-3">${translations[currentLang]['systemClosed']}</span>`;
+                          user = '<span class="text-muted">-</span>';
+                          startTime = '<span class="text-muted">-</span>';
+                          endTime = '<span class="text-muted">-</span>';
+                          countdown = '<span class="text-muted">-</span>';
+                          rowClass = 'table-danger-light';
+                          detailsHtml = `<div class="p-3 text-center text-danger"><i class="bi bi-shop-window me-2"></i><strong>${translations[currentLang]['systemClosed']}</strong></div>`;
+                      
+                      } else { 
+                          if (room.status === 'ว่าง') {
+                              statusBadge = `<span class="badge rounded-pill bg-success-subtle text-success-emphasis py-2 px-3">${translations[currentLang]['available']}</span>`;
+                              user = '<span class="text-muted">-</span>';
+                              countdown = '<span class="text-muted">-</span>'; 
+                              startTime = '<span class="text-muted">-</span>'; 
+                              endTime = '<span class="text-muted">-</span>';
+                              rowClass = 'table-success-light';
+                          } else { 
+                              if (room.roomName === 'NBU Theater' && room.remarks) {
+                                  user = room.remarks;
+                              } else {
+                                  user = room.user || 'N/A';
+                              }
+                              startTime = room.startTime;
+                              endTime = room.endTime;
+                              countdown = `<span class="countdown-timer" data-end-time="${room.endDate}"></span>`;
+
+                              if (room.bookingStatus === 'อนุมัติ') {
+                                  statusBadge = `<span class="badge rounded-pill bg-danger-subtle text-danger-emphasis py-2 px-3">${translations[currentLang]['inUse']}</span>`;
+                                  rowClass = 'table-danger-light';
+                              } else if (room.bookingStatus === 'รออนุมัติ') {
+                                  statusBadge = `<span class="badge rounded-pill bg-warning-subtle text-warning-emphasis py-2 px-3">${translations[currentLang]['pendingApproval']}</span>`;
+                                  rowClass = 'table-warning-light';
+                              } else { 
+                                  statusBadge = `<span class="badge rounded-pill bg-secondary-subtle text-secondary-emphasis py-2 px-3">${room.bookingStatus || translations[currentLang]['inUse']}</span>`;
+                                  rowClass = 'table-secondary-light';
+                              }
+                          }
+
+                          detailsHtml = `<div class="row p-3 bg-light border-top"><div class="col-md-6 d-flex flex-column align-items-center">`;
+                          detailsHtml += `<h6><i class="bi bi-list-ol me-2 text-danger"></i>${translations[currentLang]['bookingQueueToday']}</h6>`;
+                          
+                          if (room.bookings && room.bookings.length > 0) {
+                              const visibleBookings = room.bookings.filter(booking => {
+                                  return !(room.roomName === 'NBU Theater' && booking.status === 'เรียบร้อย');
+                              });
+
+                              if (visibleBookings.length > 0) {
+                                  detailsHtml += '<ul class="list-group list-group-flush w-100" style="max-width: 350px;">';
+                                  visibleBookings.forEach(b => {
+                                      if (b.posterUrl) {
+                                          const sizeMap = { small: '120px', medium: '200px', large: '280px' };
+                                          const imageSize = sizeMap[b.posterImageSize] || '200px';
+                                          detailsHtml += `<li class="list-group-item bg-transparent border-0 p-1 text-center">
+                                                              <img src="${b.posterUrl}" class="img-thumbnail" style="max-height: ${imageSize}; max-width: 100%;" alt="Event Poster">
+                                                          </li>`;
+                                      }
+
+                                      const isNbuTheaterBooking = room.roomName === 'NBU Theater';
+                                      const bookerBy = currentLang === 'th' ? 'โดย' : 'by';
+
+                                      if (isNbuTheaterBooking && b.remarks) {
+                                          detailsHtml += `<li class="list-group-item small text-center bg-transparent text-dark p-1">
+                                                              <strong>${b.startTime} - ${b.endTime}</strong> : ${b.remarks}
+                                                          </li>`;
+                                      } else {
+                                          let statusBadgeQueue = '';
+                                          const bookingStartTime = timeStringToDate(b.startTime);
+                                          const bookingEndTime = timeStringToDate(b.endTime);
+
+                                          if (b.status === 'อนุมัติ' && now >= bookingStartTime && now <= bookingEndTime) {
+                                              statusBadgeQueue = `<span class="badge bg-danger-subtle text-danger-emphasis ms-2">${translations[currentLang]['inUse']}</span>`;
+                                          } else {
+                                              if (b.status === 'อนุมัติ') statusBadgeQueue = `<span class="badge bg-success-subtle text-success-emphasis ms-2">${translations[currentLang]['approved']}</span>`;
+                                              else if (b.status === 'รออนุมัติ') statusBadgeQueue = `<span class="badge bg-warning-subtle text-warning-emphasis ms-2">${translations[currentLang]['pendingApproval']}</span>`;
+                                              else if (b.status === 'เรียบร้อย') statusBadgeQueue = `<span class="badge bg-info-subtle text-info-emphasis ms-2">${translations[currentLang]['completed']}</span>`;
+                                              else statusBadgeQueue = `<span class="badge bg-secondary-subtle text-secondary-emphasis ms-2">${b.status}</span>`;
+                                          }
+                                          
+                                          detailsHtml += `<li class="list-group-item small text-center bg-transparent text-muted p-1">
+                                                              <strong class="text-dark">${b.startTime} - ${b.endTime}</strong> ${bookerBy}: ${b.user} ${statusBadgeQueue}
+                                                          </li>`;
+                                      }
+                                      
+                                      if (isNbuTheaterBooking) {
+                                          const bookingEndTime = timeStringToDate(b.endTime);
+                                          const editButtonText = currentLang === 'th' ? 'เพิ่มชื่อเข้าใช้บริการ / แก้ไข' : 'Add/Edit Participants';
+                                          if (now <= bookingEndTime) {
+                                            detailsHtml += `<li class="list-group-item text-center p-1 bg-transparent border-0">
+                                                                <button type="button" class="btn btn-sm btn-outline-primary edit-nbu-booking-btn" data-row-index="${b.rowIndex}">
+                                                                    <i class="bi bi-pencil-square me-1"></i> ${editButtonText}
+                                                                </button>
+                                                            </li>`;
+                                          }
+                                      }
+                                  });
+                                  detailsHtml += '</ul>';
+                              } else {
+                                  detailsHtml += `<p class="text-muted small ps-3"><i>${translations[currentLang]['noQueueToday']}</i></p>`;
+                              }
+                          } else {
+                              detailsHtml += `<p class="text-muted small ps-3"><i>${translations[currentLang]['noQueueToday']}</i></p>`;
+                          }
+                          detailsHtml += '</div><div class="col-md-6 text-center d-flex flex-column justify-content-center">'; 
+
+                          if (["NBU Theater", "Smart Classroom"].includes(room.roomName)) {
+                              detailsHtml += `<h6 class="mt-3 mt-md-0"><i class="bi bi-calendar-check me-2 text-success"></i>${translations[currentLang]['bookSpecialRoom']}</h6>`;
+                              detailsHtml += `<p class="small text-muted mb-2">${translations[currentLang]['specialRoomUser']}</p>`;
+                              detailsHtml += `<button type="button" class="btn btn-success book-special-room-btn mt-2 align-self-center" style="width: auto; max-width: 220px;" data-room-name="${room.roomName}">
+                                                  <i class="bi bi-calendar-plus me-2"></i>${translations[currentLang]['bookThisRoom']}
+                                              </button>`;
+                          } else {
+                              detailsHtml += `<h6 class="mt-3 mt-md-0"><i class="bi bi-calendar-check me-2 text-success"></i>${translations[currentLang]['selectTimeToBook']}</h6>`;
+                              if (room.availableSlots && room.availableSlots.length > 0) {
+                                  detailsHtml += '<div class="d-flex flex-wrap gap-2 pt-2 justify-content-center">';
+                                  room.availableSlots.forEach(s => {
+                                      detailsHtml += `<button type="button" class="btn btn-sm btn-outline-success book-from-status-slot-btn" 
+                                                      data-room-name="${room.roomName}" 
+                                                      data-start-time="${s.startTime}" 
+                                                      data-end-time="${s.endTime}">
+                                                      <i class="bi bi-plus-circle me-1"></i>${s.startTime} - ${s.endTime}
+                                                  </button>`;
+                                  });
+                                  detailsHtml += '</div>';
+                              } else {
+                                  detailsHtml += `<p class="text-muted small"><i>${translations[currentLang]['noAvailableSlots']}</i></p>`;
+                              }
+                          }
+                          detailsHtml += '</div></div>';
+                      }
+
+                      const mainRow = `
+                          <tr class="align-middle ${rowClass}">
+                              <td data-label="${translations[currentLang]['roomHeader']}" class="fw-bold">${room.roomName}</td>
+                              <td data-label="${translations[currentLang]['statusHeader']}">${statusBadge}</td>
+                              <td data-label="${translations[currentLang]['bookerHeader']}">${user}</td>
+                              <td data-label="${translations[currentLang]['startTimeHeader']}">${startTime}</td>
+                              <td data-label="${translations[currentLang]['endTimeHeader']}">${endTime}</td>
+                              <td data-label="${translations[currentLang]['timeLeftHeader']}">${countdown}</td>
+                          </tr>`;
+                      
+                      const detailsRow = `
+                          <tr class="room-details-row-visible">
+                            <td colspan="6" class="p-0" style="border-bottom: 1px solid #dee2e6; border-top: none;">
+                                <div>
+                                    ${detailsHtml}
+                                </div>
+                            </td>
+                          </tr>`;
+                      
+                      tableHtml += mainRow + detailsRow;
+                  });
+
+                  if (tableHtml === '') {
+                       const noRoomsText = translations[currentLang]['noRoomsFound'] || 'ไม่พบห้องตามเงื่อนไขที่เลือก';
+                       tbody.innerHTML = `<tr><td colspan="6"><div class="text-center p-4"><i class="bi bi-info-circle fs-3 text-muted"></i><p class="mt-2 mb-0">${noRoomsText}</p></div></td></tr>`;
+                  } else {
+                      tbody.innerHTML = tableHtml;
+                      startCountdownTimers();
+                  }
+
+              } else {
+                  const noDataText = translations[currentLang]['noRoomDataForFloor'] || 'ไม่พบข้อมูลห้องสำหรับชั้นที่เลือก';
+                  tbody.innerHTML = `<tr><td colspan="6"><div class="text-center p-4"><i class="bi bi-info-circle fs-3 text-muted"></i><p class="mt-2 mb-0">${noDataText}</p></div></td></tr>`;
+              }
+          })
+          .withFailureHandler(err => {
+              tbody.innerHTML = `<tr><td colspan="6"><div class="alert alert-danger text-center m-3">Error: ${err.message}</div></td></tr>`;
+          })
+          .getAdminDashboardData(floor);
+  }
+  
+  function renderDailySchedule(responseData) {
+      const container = document.getElementById('daily-schedule-container');
+      container.innerHTML = '';
+
+      if (responseData && responseData.error) {
+          container.innerHTML = `<div class="alert alert-danger text-center">Error: ${responseData.error}</div>`;
+          return;
+      }
+
+      const scheduleData = responseData.schedule;
+
+      if (!scheduleData || scheduleData.length === 0) {
+          container.innerHTML = `<div class="alert alert-info text-center">${translations[currentLang]['selectDatePrompt']}</div>`;
+          return;
+      }
+      
+      scheduleData.forEach(room => {
+          const card = document.createElement('div');
+          card.className = 'card mb-3 shadow-sm';
+          let bookingsHtml = `<h6><i class="bi bi-calendar-check-fill text-danger"></i> ${currentLang === 'th' ? 'รายการจอง' : 'Bookings'}</h6>`;
+          if (room.bookings.length > 0) {
+              bookingsHtml += '<ul class="list-group list-group-flush">';
+              room.bookings.forEach(b => {
+                  bookingsHtml += `<li class="list-group-item"><strong>${b.startTime} - ${b.endTime}</strong> ${currentLang === 'th' ? 'โดย' : 'by'}: ${b.user} (${b.status})</li>`;
+              });
+              bookingsHtml += '</ul>';
+          } else {
+              bookingsHtml += `<p class="text-muted ps-3"><i>${currentLang === 'th' ? 'ไม่มีรายการจองสำหรับห้องนี้' : 'No bookings for this room'}</i></p>`;
+          }
+          let availableHtml = `<h6 class="mt-3"><i class="bi bi-clock-fill text-primary"></i> ${currentLang === 'th' ? 'เวลาที่ว่างสำหรับจอง' : 'Available Times'}</h6>`;
+          if (room.availableSlots.length > 0) {
+              availableHtml += '<div class="d-flex flex-wrap gap-2">';
+              room.availableSlots.forEach(s => {
+                  availableHtml += `<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle">${s.startTime} - ${s.endTime}</span>`;
+              });
+              availableHtml += '</div>';
+          } else {
+              availableHtml += `<p class="text-muted ps-3"><i>${currentLang === 'th' ? 'ไม่มีช่วงเวลาว่าง' : 'No available slots'}</i></p>`;
+          }
+          card.innerHTML = `<div class="card-header bg-dark text-white"><h5 class="mb-0">${translations[currentLang]['roomHeader']} ${room.roomName}</h5></div><div class="card-body">${bookingsHtml}<hr>${availableHtml}</div>`;
+          container.appendChild(card);
+      });
+  }
+
+  function getDailySchedule(dateString) {
+      const container = document.getElementById('daily-schedule-container');
+      container.innerHTML = `<div class="d-flex justify-content-center mt-4"><div class="spinner-border" role="status"></div></div>`;
+      
+      const activeButton = document.querySelector('#floor-filter-buttons .btn.active');
+      const floorFilter = activeButton ? activeButton.dataset.floor : 'all';
+
+      secureRun
+          .withSuccessHandler(renderDailySchedule)
+          .withFailureHandler(err => { container.innerHTML = `<div class="alert alert-danger">Error: ${err.message}</div>`; })
+          .getReservationsByDate(dateString, floorFilter);
+  }
+  
+  function refreshAllBookingData(isAuto = false) {
+    if (document.getElementById('room-status-container').classList.contains('d-none')) return; 
+    if (!isAuto) showToastNotification('refreshingData');
+    
+    const activeButton = document.querySelector('#floor-filter-buttons .btn.active');
+    const activeFloor = activeButton ? activeButton.dataset.floor : 'all';
+    updateRoomStatuses(activeFloor);
+
+    const selectedDate = document.getElementById('booking-search-date').value;
+    if (selectedDate) getDailySchedule(selectedDate);
+  }
+
+  function updateSlotCountdowns() {
+    clearInterval(slotCountdownInterval);
+    const countdownElements = document.querySelectorAll('.slot-countdown');
+    if (countdownElements.length === 0) return;
+
+    slotCountdownInterval = setInterval(() => {
+        const now = new Date();
+        countdownElements.forEach(el => {
+            const startTimeStr = el.dataset.startTime;
+            const startDateStr = el.dataset.startDate;
+            if (!startTimeStr || !startDateStr) return;
+
+            const [h, m] = startTimeStr.split(':');
+            const startDateTime = new Date(startDateStr);
+            startDateTime.setHours(h, m, 0, 0);
+
+            const diff = startDateTime - now;
+            const startsInText = translations[currentLang]['startsIn'] || 'Starts in';
+            const hUnit = translations[currentLang]['hourUnit'] || 'hr';
+            const mUnit = translations[currentLang]['minuteUnit'] || 'min';
+
+            if (diff > 0) {
+                const hours = Math.floor(diff / (1000 * 60 * 60));
+                const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+                el.innerHTML = `(${startsInText} ${hours > 0 ? `<strong>${hours}</strong> ${hUnit} ` : ''}<strong>${minutes}</strong> ${mUnit})`;
+            } else {
+                el.innerHTML = translations[currentLang]['clickToBook'] || "(Click to book)";
+                el.classList.remove('slot-countdown'); 
+            }
+        });
+    }, 60000); 
+}
+
+
+  function loadScheduleForLoginModal(roomName, dateString) {
+      const container = document.getElementById('login-schedule-container');
+      container.innerHTML = `<div class="text-center p-3"><div class="spinner-border text-primary" role="status"></div><p class="mt-2">${translations[currentLang]['loadingTimeSlots']}</p></div>`;
+
+      secureRun
+          .withSuccessHandler(responseData => {
+              const allData = responseData.schedule;
+              container.innerHTML = '';
+              const roomData = allData.find(r => r.roomName === roomName);
+              if (!roomData) {
+                  container.innerHTML = '<div class="alert alert-warning">Room data not found</div>';
+                  return;
+              }
+              const card = document.createElement('div');
+              card.className = 'card shadow-sm';
+              
+              let bookingsHtml = `<h6><i class="bi bi-calendar-x"></i> ${currentLang === 'th' ? 'เวลาที่มีการจองแล้ว' : 'Booked Times'}</h6>`;
+              if (roomData.bookings.length > 0) {
+                  bookingsHtml += '<ul class="list-group list-group-flush">';
+                  roomData.bookings.forEach(b => {
+                      bookingsHtml += `<li class="list-group-item text-muted"><strong>${b.startTime} - ${b.endTime}</strong> (${b.status})</li>`;
+                  });
+                  bookingsHtml += '</ul>';
+              } else {
+                  bookingsHtml += `<p class="text-muted ps-3"><i>${currentLang === 'th' ? 'ไม่มีรายการจองสำหรับห้องนี้ในวันที่เลือก' : 'No bookings for this room on the selected date.'}</i></p>`;
+              }
+
+              let availableHtml = `<h6 class="mt-3"><i class="bi bi-calendar-check text-success"></i> ${currentLang === 'th' ? 'คลิกช่วงเวลาว่างเพื่อดำเนินการต่อ' : 'Click an available time slot to continue'}</h6>`;
+              if (roomData.availableSlots.length > 0) {
+                  availableHtml += '<div class="list-group">';
+                  roomData.availableSlots.forEach(s => {
+                      availableHtml += `
+                        <button type="button" class="list-group-item list-group-item-action list-group-item-success login-book-slot-btn" 
+                                data-start="${s.startTime}" data-end="${s.endTime}" data-room="${roomName}" data-date="${dateString}">
+                            <strong>${s.startTime} - ${s.endTime}</strong> 
+                            <span class="slot-countdown text-muted small" data-start-time="${s.startTime}" data-start-date="${dateString}"></span>
+                        </button>`;
+                  });
+                  availableHtml += '</div>';
+              } else {
+                  availableHtml += `<p class="text-muted ps-3"><i>${currentLang === 'th' ? 'ไม่มีช่วงเวลาว่างให้จอง' : 'No available slots to book.'}</i></p>`;
+              }
+
+              card.innerHTML = `<div class="card-body">${bookingsHtml}<hr>${availableHtml}</div>`;
+              container.appendChild(card);
+              updateSlotCountdowns(); 
+          })
+          .withFailureHandler(err => {
+              container.innerHTML = `<div class="alert alert-danger">Error: ${err.message}</div>`;
+          })
+          .getReservationsByDate(dateString);
+  }
+  
+  function openLoginConfirmationModal(username, bookingDetails) {
+    const { room, date, start, end } = bookingDetails;
+    const form = document.getElementById('loginConfirmationForm');
+    const loginConfirmationModal = new bootstrap.Modal(document.getElementById('loginConfirmationModal'));
+    form.reset();
+    
+    document.getElementById('login_user').value = username;
+    document.getElementById('login_room').value = room;
+    document.getElementById('login_date').value = date;
+
+    const SPECIAL_ROOMS = ["NBU Theater", "Smart Classroom"];
+    const isSpecialRoom = SPECIAL_ROOMS.includes(room);
+
+    const twoHourRooms = [
+        'Study Room 101', 'Study Room 102', 'Study Room 103',
+        'Study Room 201', 'Study Room 202', 'Study Room 203', 'Study Room 204'
+    ];
+    const isTwoHourRoom = twoHourRooms.includes(room);
+    
+    const warningTextElement = document.getElementById('booking-duration-warning-text');
+    if (isSpecialRoom) {
+      warningTextElement.textContent = translations[currentLang]['bookingRuleSpecial'];
+    } else if (isTwoHourRoom) {
+      warningTextElement.textContent = translations[currentLang]['bookingRule2h'];
+    } else {
+      warningTextElement.textContent = translations[currentLang]['bookingRule2h30'];
+    }
+
+    const specialRoomAlert = document.getElementById('special-room-alert');
+    specialRoomAlert.style.display = isSpecialRoom ? 'block' : 'none';
+
+    const startHourSelect = document.getElementById('login_start_hour');
+    const startMinuteSelect = document.getElementById('login_start_minute');
+    const endHourSelect = document.getElementById('login_end_hour');
+    const endMinuteSelect = document.getElementById('login_end_minute');
+    const endTimeWarning = document.getElementById('end-time-warning');
+    
+    const timeToMinutes = (timeStr) => { 
+        if (!timeStr) return 0;
+        const [h, m] = timeStr.split(':').map(Number); 
+        return (h * 60) + m; 
+    };
+    
+    const populateSelect = (selectEl, startVal, endVal, selectedVal) => {
+      selectEl.innerHTML = '';
+      for (let i = startVal; i <= endVal; i++) {
+        const valStr = String(i).padStart(2, '0');
+        const option = new Option(valStr, valStr);
+        if (i === selectedVal) option.selected = true;
+        selectEl.add(option);
+      }
+    };
+
+    function validateEndTime() {
+      const startTotalMinutes = timeToMinutes(`${startHourSelect.value}:${startMinuteSelect.value}`);
+      const endTotalMinutes = timeToMinutes(`${endHourSelect.value}:${endMinuteSelect.value}`);
+      
+      let errorMessage = '';
+
+      if (endTotalMinutes <= startTotalMinutes) {
+          errorMessage = translations[currentLang]['endTimeAfterStart'];
+      } else if (!isSpecialRoom) {
+          const maxDurationMinutes = isTwoHourRoom ? 120 : 150;
+          const actualDuration = endTotalMinutes - startTotalMinutes;
+          
+          if (actualDuration > maxDurationMinutes) {
+              errorMessage = isTwoHourRoom ? translations[currentLang]['durationExceeded2h'] : translations[currentLang]['durationExceeded2h30'];
+          }
+      }
+      endTimeWarning.textContent = errorMessage;
+    }
+    
+    function updateEndTime() {
+        if (isSpecialRoom) { 
+            validateEndTime();
+            return; 
+        }
+
+        const startTotalMinutes = timeToMinutes(`${startHourSelect.value}:${startMinuteSelect.value}`);
+        const maxDurationMinutes = isTwoHourRoom ? 120 : 150;
+        const calculatedEndMinutes = startTotalMinutes + maxDurationMinutes;
+        
+        const closingTimeMinutes = (17 * 60) + 30;
+        const finalEndTotalMinutes = Math.min(calculatedEndMinutes, closingTimeMinutes);
+        
+        const finalEndHour = Math.floor(finalEndTotalMinutes / 60);
+        const finalEndMinute = finalEndTotalMinutes % 60;
+        
+        endHourSelect.value = String(finalEndHour).padStart(2, '0');
+        endMinuteSelect.value = String(finalEndMinute).padStart(2, '0');
+        
+        validateEndTime();
+    }
+    
+    const [initialStartHour, initialStartMinute] = start.split(':').map(Number);
+    const [initialEndHour, initialEndMinute] = end.split(':').map(Number);
+
+    populateSelect(startHourSelect, 8, 17, initialStartHour);
+    populateSelect(startMinuteSelect, 0, 59, initialStartMinute);
+    populateSelect(endHourSelect, 8, 17, initialEndHour);
+    populateSelect(endMinuteSelect, 0, 59, initialEndMinute);
+    
+    endHourSelect.disabled = false;
+    endMinuteSelect.disabled = false;
+    
+    startHourSelect.removeEventListener('change', updateEndTime);
+    startMinuteSelect.removeEventListener('change', updateEndTime);
+    endHourSelect.removeEventListener('change', validateEndTime);
+    endMinuteSelect.removeEventListener('change', validateEndTime);
+    
+    startHourSelect.addEventListener('change', updateEndTime);
+    startMinuteSelect.addEventListener('change', updateEndTime);
+    endHourSelect.addEventListener('change', validateEndTime);
+    endMinuteSelect.addEventListener('change', validateEndTime);
+    
+    validateEndTime();
+    
+    const purposeContainer = document.getElementById('login_purpose_container');
+    purposeContainer.innerHTML = '<div class="spinner-border spinner-border-sm"></div>'; 
+
+    secureRun
+      .withSuccessHandler(allPurposes => {
+        const purposes = allPurposes[room] || [];
+        let purposeHtml = '';
+        const selectPurposeText = translations[currentLang]['selectPurpose'];
+
+        if (purposes.length > 0) {
+            purposeHtml = `<select class="form-select" id="login_purpose" required><option value="" disabled selected>${selectPurposeText}</option>`;
+            purposes.forEach(p => { purposeHtml += `<option value="${p}">${p}</option>`; });
+            purposeHtml += `</select>`;
+        } else {
+            const placeholderText = translations[currentLang]['pleaseEnterPurpose'];
+            purposeHtml = `<textarea class="form-control" id="login_purpose" rows="2" required placeholder="${placeholderText}"></textarea>`;
+        }
+        purposeContainer.innerHTML = purposeHtml;
+        
+        const purposeElement = document.getElementById('login_purpose');
+        if (purposeElement) {
+            purposeElement.addEventListener('invalid', (e) => e.target.setCustomValidity(translations[currentLang]['pleaseEnterPurpose']));
+            purposeElement.addEventListener('input', (e) => e.target.setCustomValidity(''));
+        }
+      })
+      .withFailureHandler(err => {
+        purposeContainer.innerHTML = `<textarea class="form-control" id="login_purpose" rows="2" required placeholder="${translations[currentLang]['pleaseEnterPurpose']}"></textarea>`;
+        console.error("Failed to load purposes: ", err);
+      })
+      .getRoomPurposes();
+
+    loginConfirmationModal.show();
+  }
+
+  function setupThaiValidation() {
+    const peopleInput = document.getElementById('login_people');
+    if (peopleInput) {
+        peopleInput.addEventListener('invalid', function(e) {
+            if (this.validity.valueMissing) {
+                this.setCustomValidity(translations[currentLang]['pleaseEnterUserCount']);
+            } else if (this.validity.rangeUnderflow) {
+                this.setCustomValidity(translations[currentLang]['userCountMin']);
+            }
+        });
+        peopleInput.addEventListener('input', (e) => e.target.setCustomValidity(''));
+    }
+  }
+
+  async function getAndCacheParticipantFormData() {
+      if (participantFormData.faculties.length === 0) {
+        participantFormData = await new Promise((resolve, reject) => {
+            secureRun
+                .withSuccessHandler(resolve)
+                .withFailureHandler(reject)
+                .getReportFilterData();
+        });
+      }
+  }
+
+  function populateMajors(faculty, majorSelectEl, majorTextEl) {
+      return new Promise(resolve => {
+        majorSelectEl.disabled = true;
+        majorSelectEl.innerHTML = '<option>Loading...</option>';
+        if (faculty && faculty.startsWith('สำนัก')) {
+            majorSelectEl.classList.add('d-none'); majorSelectEl.removeAttribute('required');
+            majorTextEl.classList.remove('d-none'); majorTextEl.setAttribute('required', 'required');
+            majorTextEl.value = '';
+            resolve();
+            return;
+        }
+        majorTextEl.classList.add('d-none'); majorTextEl.removeAttribute('required');
+        majorSelectEl.classList.remove('d-none'); majorSelectEl.setAttribute('required', 'required');
+        secureRun.withSuccessHandler(majors => {
+          majorSelectEl.innerHTML = `<option value="">${translations[currentLang]['selectMajor']}</option>`;
+          if (majors && majors.length > 0) {
+            majors.forEach(major => { 
+                const displayText = currentLang === 'en' && majorTranslations[major] ? majorTranslations[major] : major;
+                majorSelectEl.innerHTML += `<option value="${major}">${displayText}</option>`; 
+            });
+          }
+          majorSelectEl.disabled = false;
+          resolve();
+        }).getMajors(faculty);
+      });
+  }
+
+  function updateParticipantNumbers() {
+      const count = document.querySelectorAll('#participants-list-container .participant-entry').length;
+      document.getElementById('participant-count').textContent = count;
+  }
+  
+  function addParticipantRow(data = null) {
+      const container = document.getElementById('participants-list-container');
+      const template = document.getElementById('participant-template');
+      const { faculties, userStatuses } = participantFormData;
+      const clone = template.content.firstElementChild.cloneNode(true);
+      
+      const firstNameInput = clone.querySelector('[name="p_firstName"]');
+      const lastNameInput = clone.querySelector('[name="p_lastName"]');
+      const statusSelect = clone.querySelector('[name="p_userStatus"]');
+      const facultySelect = clone.querySelector('[name="p_faculty"]');
+      const majorSelect = clone.querySelector('[name="p_major"]');
+      const majorText = clone.querySelector('[name="p_major_text"]');
+
+      statusSelect.innerHTML = (userStatuses || []).map(s => `<option value="${s}">${translations[currentLang][s.toLowerCase()] || s}</option>`).join('');
+      facultySelect.innerHTML = `<option value="">${translations[currentLang]['selectFacultyOffice']}</option>` + 
+        (faculties || []).map(f => {
+            const displayText = currentLang === 'en' && facultyTranslations[f] ? facultyTranslations[f] : f;
+            return `<option value="${f}">${displayText}</option>`;
+        }).join('');
+      
+      facultySelect.addEventListener('change', (e) => populateMajors(e.target.value, majorSelect, majorText));
+      
+      if (data) {
+          const nameParts = data.fullName.split(' ');
+          firstNameInput.value = nameParts[0] || '';
+          lastNameInput.value = nameParts.slice(1).join(' ') || '';
+          statusSelect.value = data.userStatus;
+          facultySelect.value = data.faculty;
+          
+          populateMajors(data.faculty, majorSelect, majorText).then(() => {
+              if (data.faculty && data.faculty.startsWith('สำนัก')) {
+                  majorText.value = data.major;
+              } else {
+                  majorSelect.value = data.major;
+              }
+          });
+      }
+      
+      container.appendChild(clone);
+      updateParticipantNumbers();
+  }
+    
+  async function openPublicNbuBookingModal(roomName, editData = null) {
+      showGlobalLoader('loading'); 
+      await getAndCacheParticipantFormData();
+      const form = document.getElementById('nbuBookingForm');
+      form.reset();
+      const container = document.getElementById('participants-list-container');
+      container.innerHTML = '';
+
+      const posterContainer = document.getElementById('nbu_poster_display_container');
+      const posterImage = document.getElementById('nbu_poster_display_image');
+      posterContainer.classList.add('d-none');
+      posterImage.src = '';
+      
+      const isEditMode = !!editData;
+      const titleAction = isEditMode ? translations[currentLang]['editBookingInfo'] : translations[currentLang]['bookingFormTitle'];
+      document.getElementById('nbuBookingModalTitle').textContent = `${titleAction}: ${roomName}`;
+      document.getElementById('nbu_room_name').value = roomName;
+      document.getElementById('nbu_username').value = 'public_booking';
+      document.getElementById('nbu_edit_row_index').value = isEditMode ? editData.rowIndex : '';
+      
+      const peopleFieldContainer = document.getElementById('nbu_people_field_container');
+      const peopleInput = document.getElementById('nbu_people');
+      const participantsSection = document.getElementById('nbu_participants_section');
+      const courseContainer = document.getElementById('nbu_course_field_container');
+      
+      document.getElementById('nbu_main_booker_section').classList.add('d-none');
+      courseContainer.classList.toggle('d-none', roomName !== 'Smart Classroom');
+
+      if (roomName === 'Smart Classroom') {
+          peopleFieldContainer.classList.remove('d-none');
+          peopleInput.setAttribute('required', 'required');
+          participantsSection.classList.add('d-none');
+      } else { 
+          peopleFieldContainer.classList.add('d-none');
+          peopleInput.removeAttribute('required');
+          participantsSection.classList.remove('d-none');
+      }
+
+      document.getElementById('nbu_date').readOnly = isEditMode;
+      document.getElementById('nbu_startTime_h').disabled = isEditMode;
+      document.getElementById('nbu_startTime_m').disabled = isEditMode;
+      document.getElementById('nbu_endTime_h').disabled = isEditMode;
+      document.getElementById('nbu_endTime_m').disabled = isEditMode;
+      document.getElementById('nbu_purpose').disabled = isEditMode;
+      document.getElementById('nbu_remarks').readOnly = isEditMode;
+      document.getElementById('nbu_course').readOnly = isEditMode;
+
+      document.getElementById('submit-nbu-booking-btn').textContent = isEditMode ? translations[currentLang]['saveParticipantChanges'] : translations[currentLang]['submitBookingRequest'];
+      document.getElementById('add-participants-btn').style.display = '';
+      
+      const purposeSelect = document.getElementById('nbu_purpose');
+      purposeSelect.innerHTML = `<option value="" disabled selected>-- ${translations[currentLang]['loading']} --</option>`;
+
+      secureRun.withSuccessHandler(allPurposes => {
+        const purposes = allPurposes[roomName] || ['เรียน', 'ชมภาพยนตร์', 'ประชุม', 'อ่านหนังสือสอบ/ติวข้อสอบ', 'ถ่ายงาน', 'สัมมนา']; 
+        let optionsHtml = `<option value="" disabled selected>${translations[currentLang]['selectPurpose']}</option>`;
+        purposes.forEach(p => {
+          optionsHtml += `<option value="${p}">${p}</option>`;
+        });
+        purposeSelect.innerHTML = optionsHtml;
+
+        if (isEditMode) {
+            purposeSelect.value = editData.purpose;
+        }
+
+      }).withFailureHandler(err => {
+        console.error("Failed to load NBU purposes", err);
+        const fallbackPurposes = ['เรียน', 'ชมภาพยนตร์', 'ประชุม', 'อ่านหนังสือสอบ/ติวข้อสอบ', 'ถ่ายงาน', 'สัมมนา'];
+        let optionsHtml = `<option value="" disabled selected>${translations[currentLang]['selectPurpose']}</option>`;
+        fallbackPurposes.forEach(p => {
+            optionsHtml += `<option value="${p}">${p}</option>`;
+        });
+        purposeSelect.innerHTML = optionsHtml;
+        if (isEditMode) {
+            purposeSelect.value = editData.purpose;
+        }
+      }).getRoomPurposes();
+
+
+      if (isEditMode) {
+          if (editData.posterUrl) {
+            posterImage.src = editData.posterUrl;
+            posterContainer.classList.remove('d-none');
+          }
+
+          document.getElementById('nbu_date').value = editData.date;
+          const [startH, startM] = editData.startTime.split(':');
+          const [endH, endM] = editData.endTime.split(':');
+          document.getElementById('nbu_startTime_h').value = startH;
+          document.getElementById('nbu_startTime_m').value = startM;
+          document.getElementById('nbu_endTime_h').value = endH;
+          document.getElementById('nbu_endTime_m').value = endM;
+          
+          document.getElementById('nbu_remarks').value = editData.remarks;
+          addParticipantRow(); 
+      } else {
+          const today = new Date();
+          document.getElementById('nbu_date').value = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+          if (roomName !== 'Smart Classroom') {
+            addParticipantRow();
+          }
+      }
+      
+      hideGlobalLoader(); 
+      nbuBookingModal.show();
+  }
+
+  function openSmartClassroomLoginModal(userData) {
+    const form = document.getElementById('smartClassroomLoginForm');
+    form.reset();
+
+    const [username, pass, fname, lname, isoDate, status, faculty, major, email, type, phone, pId] = userData;
+    document.getElementById('sc_username').value = username;
+    document.getElementById('sc_main_fullName').textContent = `${fname} ${lname}`;
+    document.getElementById('sc_main_userStatus').textContent = status;
+    document.getElementById('sc_main_faculty').textContent = faculty;
+    document.getElementById('sc_main_major').textContent = major;
+    
+    const today = new Date();
+    const year = today.getFullYear();
+    const month = String(today.getMonth() + 1).padStart(2, '0');
+    const day = String(today.getDate()).padStart(2, '0');
+    document.getElementById('sc_date').value = `${day}/${month}/${year + 543}`;
+
+    const h_select_start = document.getElementById('sc_startTime_h'); const m_select_start = document.getElementById('sc_startTime_m');
+    const h_select_end = document.getElementById('sc_endTime_h'); const m_select_end = document.getElementById('sc_endTime_m');
+    let h_html = ''; for (let i = 8; i <= 17; i++) { h_html += `<option value="${i.toString().padStart(2, '0')}">${i.toString().padStart(2, '0')}</option>`; }
+    h_select_start.innerHTML = h_html; h_select_end.innerHTML = h_html;
+    let m_html = ''; for (let i = 0; i < 60; i+=15) { m_html += `<option value="${i.toString().padStart(2, '0')}">${i.toString().padStart(2, '0')}</option>`; }
+    m_select_start.innerHTML = m_html; m_select_end.innerHTML = m_html;
+
+    document.getElementById('sc_purpose_other').classList.add('d-none');
+    document.getElementById('sc_purpose_other').required = false;
+
+    smartClassroomLoginModal.show();
+  }
+  
+  function handleSmartClassroomLoginSuccess(username) {
+    showGlobalLoader('loading');
+    secureRun
+        .withSuccessHandler(userData => {
+            hideGlobalLoader();
+            if (userData && !userData.error) {
+                openSmartClassroomLoginModal(userData);
+            } else {
+                showNotification('ไม่สามารถโหลดข้อมูลผู้ใช้ได้', 'error');
+            }
+        })
+        .withFailureHandler(err => {
+            hideGlobalLoader();
+            showNotification('เกิดข้อผิดพลาดในการโหลดข้อมูล: ' + err.message, 'error');
+        })
+        .getUserData(username);
+  }
+
+  function openNbuEditModal(rowIndex) {
+      showGlobalLoader('loading');
+      secureRun
+          .withSuccessHandler(res => {
+              hideGlobalLoader(); 
+              if (res && !res.error) {
+                  const editData = { ...res, rowIndex: rowIndex };
+                  openPublicNbuBookingModal(res.room, editData);
+              } else {
+                  showNotification(res.error || 'Could not load booking data', 'error');
+              }
+          })
+          .withFailureHandler(err => {
+              hideGlobalLoader(); 
+              showNotification('Connection error: ' + err.message, 'error');
+          })
+          .getNbuBookingDetailsForEdit(rowIndex);
+  }
+
+  document.addEventListener('DOMContentLoaded', function() {
+    setupThaiValidation();
+    populateFloorFilter();
+
+    document.querySelectorAll('.language-switcher').forEach(container => {
+        container.addEventListener('click', (e) => {
+            if (e.target.tagName === 'BUTTON') {
+                const lang = e.target.dataset.lang;
+                switchLanguage(lang);
+            }
+        });
+    });
+
+    switchLanguage(currentLang);
+
+    function setupKeyboardScroll(containerId) {
+        const container = document.getElementById(containerId);
+        if (!container) return;
+        const handleFocus = (e) => {
+            const target = e.target;
+            if (target && ((target.tagName === 'INPUT' && target.type !== 'range' && target.type !== 'radio' && target.type !== 'checkbox') || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+                setTimeout(() => {
+                    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }, 300);
+            }
+        };
+        container.addEventListener('focusin', handleFocus);
+    }
+    
+    setupKeyboardScroll('login-form-container');
+    const modalIdsWithInputs = ['registerModal', 'loginAuthModal', 'loginConfirmationModal', 'nbuBookingModal', 'smartClassroomLoginModal'];
+    modalIdsWithInputs.forEach(setupKeyboardScroll);
+
+    const togglePassword = document.querySelector('#togglePassword');
+    const passwordInput = document.querySelector('#password');
+    if (togglePassword && passwordInput) {
+        togglePassword.addEventListener('click', function () {
+            const type = passwordInput.getAttribute('type') === 'password' ? 'text' : 'password';
+            passwordInput.setAttribute('type', type);
+            this.classList.toggle('bi-eye');
+            this.classList.toggle('bi-eye-slash');
+        });
+    }
+    
+    registerModal = new bootstrap.Modal(document.getElementById('registerModal'));
+    loginBookingModal = new bootstrap.Modal(document.getElementById('loginBookingModal'));
+    loginAuthModal = new bootstrap.Modal(document.getElementById('loginAuthModal'));
+    permissionDeniedModal = new bootstrap.Modal(document.getElementById('permissionDeniedModal'));
+    bookingSuccessModal = new bootstrap.Modal(document.getElementById('bookingSuccessModal'));
+    nbuBookingModal = new bootstrap.Modal(document.getElementById('nbuBookingModal'));
+    smartClassroomLoginModal = new bootstrap.Modal(document.getElementById('smartClassroomLoginModal'));
+    participantCountModal = new bootstrap.Modal(document.getElementById('participant-count-modal'));
+
+    const body = document.body;
+    const loginContainer = document.getElementById('login-form-container');
+    const statusContainer = document.getElementById('room-status-container');
+    
+    document.getElementById('show-register-modal').addEventListener('click', (e) => { 
+        e.preventDefault(); 
+        showNotification('contactLibrarianForRegister', 'info'); 
+    });
+
+    const statusRegisterBtn = document.getElementById('status-show-register');
+    if (statusRegisterBtn) {
+        statusRegisterBtn.addEventListener('click', (e) => { 
+            e.preventDefault(); 
+            showNotification('contactLibrarianForRegister', 'info'); 
+        });
+    }
+    
+    document.getElementById('show-forgot-password-modal').addEventListener('click', (e) => { 
+        e.preventDefault(); 
+        showNotification('contactLibrarianForReset', 'info');
+    });
+    
+    document.getElementById('show-status-table').addEventListener('click', function(e) {
+        e.preventDefault();
+        if(body) body.classList.add('status-view-active');
+        loginContainer.classList.add('d-none');
+        statusContainer.classList.remove('d-none');
+        
+        const lastFloor = sessionStorage.getItem('lastSelectedFloor') || 'all';
+        updateRoomStatuses(lastFloor);
+        
+        document.querySelectorAll('#floor-filter-buttons .btn').forEach(btn => {
+            btn.classList.remove('active', 'btn-primary');
+            btn.classList.add('btn-outline-primary');
+            if (btn.dataset.floor === lastFloor) {
+                btn.classList.add('active', 'btn-primary');
+                btn.classList.remove('btn-outline-primary');
+            }
+        });
+
+        displayMarqueeMessage();
+        clearInterval(autoRefreshInterval);
+        autoRefreshInterval = setInterval(() => {
+          if (document.hidden) return;
+          refreshAllBookingData(true);
+          updateDateTimeDisplay();
+        }, 60000); 
+        clearInterval(dateTimeInterval);
+        updateDateTimeDisplay();
+        dateTimeInterval = setInterval(updateDateTimeDisplay, 1000);
+    });
+    
+    document.getElementById('back-to-login-from-status').addEventListener('click', function() {
+        if(body) body.classList.remove('status-view-active');
+        statusContainer.classList.add('d-none');
+        loginContainer.classList.remove('d-none');
+        clearInterval(countdownInterval);
+        clearInterval(autoRefreshInterval);
+        clearInterval(dateTimeInterval);
+        $('#booking-search-date').datepicker('update', '');
+        document.getElementById('daily-schedule-container').innerHTML = `<div class="alert alert-secondary text-center" data-lang-key="selectDatePrompt">${translations[currentLang]['selectDatePrompt']}</div>`;
+    });
+    
+    document.getElementById('refresh-data-btn').addEventListener('click', () => refreshAllBookingData(false));
+    document.getElementById('refresh-status-table-btn').addEventListener('click', () => {
+        showToastNotification('refreshingStatus');
+        const activeButton = document.querySelector('#floor-filter-buttons .btn.active');
+        const activeFloor = activeButton ? activeButton.dataset.floor : 'all';
+        updateRoomStatuses(activeFloor);
+    });
+
+    document.getElementById('floor-filter-buttons').addEventListener('click', (e) => {
+        const target = e.target;
+        if (target.tagName === 'BUTTON') {
+            const buttons = document.querySelectorAll('#floor-filter-buttons .btn');
+            buttons.forEach(btn => {
+                btn.classList.remove('active', 'btn-primary');
+                btn.classList.add('btn-outline-primary');
+            });
+
+            target.classList.add('active', 'btn-primary');
+            target.classList.remove('btn-outline-primary');
+
+            const selectedFloor = target.dataset.floor;
+            sessionStorage.setItem('lastSelectedFloor', selectedFloor);
+            updateRoomStatuses(selectedFloor);
+        }
+    });
+
+    document.getElementById('status-filter-buttons').addEventListener('click', (e) => {
+        const target = e.target.closest('button');
+        if (target) {
+            document.querySelectorAll('#status-filter-buttons .btn').forEach(btn => {
+                btn.classList.remove('active', 'btn-primary');
+                btn.classList.add('btn-outline-primary');
+            });
+
+            target.classList.add('active', 'btn-primary');
+            target.classList.remove('btn-outline-primary');
+            
+            const activeFloorButton = document.querySelector('#floor-filter-buttons .btn.active');
+            const activeFloor = activeFloorButton ? activeFloorButton.dataset.floor : 'all';
+            updateRoomStatuses(activeFloor);
+        }
+    });
+
+    document.getElementById('regUserStatus').addEventListener('change', function(e) {
+        const academicInfo = document.getElementById('academic-info-container');
+        const facultySelect = document.getElementById('regFaculty');
+        const majorSelect = document.getElementById('regMajor');
+        const majorInput = document.getElementById('regMajorInput');
+        const personalIdInput = document.getElementById('regPersonalId');
+        if (e.target.value === translations['en']['outsider'] || e.target.value === translations['th']['outsider']) {
+            academicInfo.style.display = 'none';
+            facultySelect.required = false; majorSelect.required = false;
+            majorInput.required = false; personalIdInput.required = false;
+            personalIdInput.value = '';
+        } else {
+            academicInfo.style.display = '';
+            facultySelect.required = true; personalIdInput.required = true;
+            document.getElementById('regFaculty').dispatchEvent(new Event('change'));
+        }
+    });
+
+    document.getElementById('regFaculty').addEventListener('change', (e) => {
+        const faculty = e.target.value;
+        const majorSelect = document.getElementById('regMajor');
+        const majorInput = document.getElementById('regMajorInput');
+        if (faculty.startsWith('สำนัก')) {
+            majorSelect.style.display = 'none'; majorSelect.required = false;
+            majorInput.style.display = 'block'; majorInput.required = true; majorInput.value = '';
+        } else {
+            majorSelect.style.display = 'block'; majorSelect.required = true;
+            majorInput.style.display = 'none'; majorInput.required = false;
+            populateLoginMajors(faculty);
+        }
+    });
+
+    document.getElementById('add-participants-btn').addEventListener('click', () => {
+        const countDropdown = document.getElementById('add-participant-count');
+        let options = ''; for (let i = 1; i <= 20; i++) { options += `<option value="${i}">${i}</option>`; }
+        countDropdown.innerHTML = options; participantCountModal.show();
+    });
+
+    document.getElementById('confirm-add-participants-btn').addEventListener('click', () => {
+        const countToAdd = parseInt(document.getElementById('add-participant-count').value);
+        for (let i = 0; i < countToAdd; i++) {
+            addParticipantRow();
+        }
+        participantCountModal.hide();
+    });
+
+    document.getElementById('participants-list-container').addEventListener('click', e => {
+        if (e.target.closest('.remove-participant-btn')) {
+            e.target.closest('.participant-entry').remove();
+            updateParticipantNumbers();
+        }
+    });
+
+    const populateNbuTimeDropdowns = () => {
+        const h_select_start = document.getElementById('nbu_startTime_h');
+        const m_select_start = document.getElementById('nbu_startTime_m');
+        const h_select_end = document.getElementById('nbu_endTime_h');
+        const m_select_end = document.getElementById('nbu_endTime_m');
+        let h_html = '';
+        for (let i = 8; i <= 17; i++) { h_html += `<option value="${i.toString().padStart(2, '0')}">${i.toString().padStart(2, '0')}</option>`; }
+        h_select_start.innerHTML = h_html; h_select_end.innerHTML = h_html;
+        let m_html = '';
+        for (let i = 0; i < 60; i+=15) { m_html += `<option value="${i.toString().padStart(2, '0')}">${i.toString().padStart(2, '0')}</option>`; }
+        m_select_start.innerHTML = m_html; m_select_end.innerHTML = m_html;
+    };
+    populateNbuTimeDropdowns();
+    
+    document.getElementById('submit-nbu-booking-btn').addEventListener('click', function(e) {
+      const form = document.getElementById('nbuBookingForm');
+      if(!form.checkValidity()){ 
+          form.reportValidity(); 
+          return; 
+      }
+      const btn = e.target;
+      const originalText = btn.innerHTML;
+      showLoading(btn);
+
+      const roomName = document.getElementById('nbu_room_name').value;
+      const participants = [];
+      let numberOfPeople = null;
+
+      if(roomName === 'Smart Classroom') {
+          numberOfPeople = document.getElementById('nbu_people').value;
+      } else {
+          document.querySelectorAll('#participants-list-container .participant-entry').forEach(entry => {
+              const facultySelect = entry.querySelector('[name="p_faculty"]');
+              const major = facultySelect.value.startsWith('สำนัก') ? entry.querySelector('[name="p_major_text"]').value : entry.querySelector('[name="p_major"]').value;
+              participants.push({
+                  firstName: entry.querySelector('[name="p_firstName"]').value,
+                  lastName: entry.querySelector('[name="p_lastName"]').value,
+                  userStatus: entry.querySelector('[name="p_userStatus"]').value,
+                  faculty: facultySelect.value,
+                  major: major
+              });
+          });
+      }
+      
+      if (roomName === 'NBU Theater' && participants.length === 0) {
+          showNotification('addAtLeastOneParticipant', 'error');
+          hideLoading(btn, originalText);
+          return;
+      }
+      
+      const usernameInput = (roomName === 'NBU Theater' && participants.length > 0)
+          ? `${participants[0].firstName} ${participants[0].lastName}`.trim()
+          : document.getElementById('nbu_username').value;
+      
+      const purposeSelect = document.getElementById('nbu_purpose');
+
+      const data = {
+          username: usernameInput,
+          room: roomName,
+          date: document.getElementById('nbu_date').value,
+          startTime: `${document.getElementById('nbu_startTime_h').value}:${document.getElementById('nbu_startTime_m').value}`,
+          endTime: `${document.getElementById('nbu_endTime_h').value}:${document.getElementById('nbu_endTime_m').value}`,
+          purpose: purposeSelect.value,
+          otherPurpose: '',
+          remarks: document.getElementById('nbu_remarks').value,
+          course: document.getElementById('nbu_course').value,
+          participants: participants,
+          numberOfPeople: numberOfPeople,
+          rowIndex: document.getElementById('nbu_edit_row_index').value
+      };
+      
+      const action = data.rowIndex ? 'addParticipantsToNbuBooking' : 'addNbuReservationByUser';
+
+      secureRun.withSuccessHandler(res => {
+          hideLoading(btn, originalText);
+          if (res.status === 'success') {
+              nbuBookingModal.hide();
+              showNotification(res.message, 'success');
+              refreshAllBookingData(false);
+          } else {
+              showNotification(res.message, res.status || 'error');
+          }
+      }).withFailureHandler(err => {
+          hideLoading(btn, originalText);
+          showNotification('Error: ' + err.message, 'error');
+      })[action](data);
+    });
+
+    document.getElementById('submit-smart-classroom-login-btn').addEventListener('click', function(e) {
+      const form = document.getElementById('smartClassroomLoginForm');
+      if(!form.checkValidity()){ form.reportValidity(); return; }
+
+      const btn = e.target;
+      const originalText = btn.innerHTML;
+      showLoading(btn);
+
+      const purposeSelect = document.getElementById('sc_purpose_select');
+      let purposeValue = purposeSelect.value;
+      let otherPurposeValue = '';
+      if (purposeValue === 'อื่นๆ') {
+          purposeValue = document.getElementById('sc_purpose_other').value;
+          otherPurposeValue = purposeValue;
+      }
+      
+      const thaiDate = document.getElementById('sc_date').value;
+      const dateParts = thaiDate.split('/');
+      const isoDate = `${parseInt(dateParts[2]) - 543}-${dateParts[1]}-${dateParts[0]}`;
+
+      const data = {
+          username: document.getElementById('sc_username').value,
+          room: 'Smart Classroom',
+          date: isoDate,
+          startTime: `${document.getElementById('sc_startTime_h').value}:${document.getElementById('sc_startTime_m').value}`,
+          endTime: `${document.getElementById('sc_endTime_h').value}:${document.getElementById('sc_endTime_m').value}`,
+          purpose: purposeValue,
+          otherPurpose: otherPurposeValue,
+          remarks: document.getElementById('sc_remarks').value,
+          course: document.getElementById('sc_course').value,
+          numberOfPeople: document.getElementById('sc_people').value,
+          participants: [] 
+      };
+
+      secureRun.withSuccessHandler(res => {
+          hideLoading(btn, originalText);
+          if (res.status === 'success') {
+              smartClassroomLoginModal.hide();
+              bookingSuccessModal.show();
+          } else {
+              showNotification(res.message, res.status || 'error');
+          }
+      }).withFailureHandler(err => {
+          hideLoading(btn, originalText);
+          showNotification('Error: ' + err.message, 'error');
+      }).addNbuReservationByUser(data);
+    });
+
+    document.getElementById('sc_purpose_select').addEventListener('change', function() {
+        const otherTextarea = document.getElementById('sc_purpose_other');
+        const isOther = this.value === 'อื่นๆ';
+        otherTextarea.classList.toggle('d-none', !isOther);
+        otherTextarea.required = isOther;
+    });
+
+    document.getElementById('loginForm').addEventListener('submit', function(e) {
+        e.preventDefault();
+        
+        const form = document.getElementById('loginForm');
+        if (!form.checkValidity()) {
+            form.reportValidity();
+            return;
+        }
+        
+        const loginBtn = document.getElementById('loginButton');
+        const originalBtnText = loginBtn.innerHTML;
+        showLoading(loginBtn);
+        const username = document.getElementById('username').value;
+        const password = document.getElementById('password').value;
+        
+        secureRun
+            .withSuccessHandler(function(response) {
+                hideLoading(loginBtn, originalBtnText);
+                if (!response) {
+                    showNotification('serverError', 'error');
+                    return;
+                }
+                if (response.status === 'success') {
+                    window.SESSION_TOKEN = response.token;
+                    sessionStorage.setItem('userType', response.userType);
+                    sessionStorage.setItem('username', response.username);
+                    if (window.notifyPortalLogin) window.notifyPortalLogin(response);
+                    // Safari/iOS: ถ้าเบราว์เซอร์ไม่ยอมเปลี่ยนหน้า (สิทธิ์จากการคลิกหมดระหว่างรอ server) ให้เปิดหน้าระบบแทนที่ในหน้านี้
+                    // (เมื่อถูกบล็อก คำสั่งเปลี่ยนหน้าจะ error จึงต้องครอบ try/catch ไม่อย่างนั้นจะค้างที่หน้า login)
+                    const openInPlace = () => { if (window.nbuOpenAppInPlace) window.nbuOpenAppInPlace(response, () => {}); };
+                    const fallbackTimer = setTimeout(openInPlace, 2500);
+                    try {
+                        window.top.location.href = response.redirectUrl;
+                    } catch (navErr) {
+                        clearTimeout(fallbackTimer);
+                        openInPlace();
+                    }
+                } else {
+                    showNotification(response.message, response.status);
+                }
+            })
+            .withFailureHandler(err => {
+                hideLoading(loginBtn, originalBtnText);
+                showNotification(translations[currentLang]['connectionFailed'] + err.message, 'error');
+            })
+            .checkLogin(username, password);
+    });
+
+    document.getElementById('submit-register').addEventListener('click', function(e) {
+       const form = document.getElementById('registerForm');
+       if (!form.checkValidity()) { form.reportValidity(); return; }
+       const submitBtn = e.target;
+       const originalBtnText = submitBtn.innerHTML;
+       showLoading(submitBtn);
+       const faculty = document.getElementById('regFaculty').value;
+       const majorValue = faculty.startsWith('สำนัก') ? document.getElementById('regMajorInput').value : document.getElementById('regMajor').value;
+       
+       const userInfo = {
+         username: document.getElementById('regUsername').value, password: document.getElementById('regPassword').value,
+         firstName: document.getElementById('regFirstName').value, lastName: document.getElementById('regLastName').value,
+         birthdate: '', 
+         userStatus: document.getElementById('regUserStatus').value,
+         faculty: faculty, major: majorValue, email: document.getElementById('regEmail').value,
+         personalId: document.getElementById('regPersonalId').value
+       };
+       
+       secureRun
+         .withSuccessHandler(function(response) {
+           hideLoading(submitBtn, originalBtnText);
+           if (!response) { showNotification('serverError', 'error'); return; }
+           showNotification(response.message, response.status);
+           if (response.status === 'success') {
+             registerModal.hide();
+             form.reset();
+           }
+         })
+         .withFailureHandler(err => { hideLoading(submitBtn, originalBtnText); showNotification(translations[currentLang]['connectionFailed'] + err.message, 'error'); })
+         .registerUser(userInfo);
+    });
+
+    const statusTableBody = document.getElementById('room-status-tbody');
+    statusTableBody.addEventListener('click', function(e){
+        const slotBtn = e.target.closest('.book-from-status-slot-btn');
+        const specialBtn = e.target.closest('.book-special-room-btn');
+        const editNbuBtn = e.target.closest('.edit-nbu-booking-btn');
+
+        if (slotBtn) {
+            const today = new Date();
+            const year = today.getFullYear();
+            const month = String(today.getMonth() + 1).padStart(2, '0');
+            const day = String(today.getDate()).padStart(2, '0');
+            const currentDateString = `${year}-${month}-${day}`;
+            const bookingDetails = {
+                room: slotBtn.dataset.roomName, date: currentDateString,
+                start: slotBtn.dataset.startTime, end: slotBtn.dataset.endTime,
+            };
+            sessionStorage.removeItem('tempSpecialBookingDetails');
+            sessionStorage.setItem('tempBookingDetails', JSON.stringify(bookingDetails));
+            document.getElementById('loginAuthForm').reset();
+            loginAuthModal.show();
+        } else if (specialBtn) {
+            const roomName = specialBtn.dataset.roomName;
+            
+            // [MODIFIED] Added check for Smart Classroom in login screen status table
+            if (roomName === 'Smart Classroom') {
+                Swal.fire({
+                    icon: 'info',
+                    title: currentLang === 'en' ? 'Contact Librarian' : 'กรุณาติดต่อบรรณารักษ์',
+                    text: currentLang === 'en' ? 'Please contact the librarian to book this room.' : 'กรุณาติดต่อบรรณารักษ์ เพื่อทำการจองห้อง',
+                    confirmButtonText: translations[currentLang]['ok'] || 'OK'
+                });
+                return;
+            }
+
+            const bookingDetails = { room: roomName };
+            sessionStorage.removeItem('tempBookingDetails');
+            sessionStorage.setItem('tempSpecialBookingDetails', JSON.stringify(bookingDetails));
+            document.getElementById('loginAuthForm').reset();
+            loginAuthModal.show();
+        } else if (editNbuBtn) {
+            const rowIndex = editNbuBtn.dataset.rowIndex;
+            openNbuEditModal(rowIndex);
+        }
+    });
+
+    document.getElementById('login-schedule-container').addEventListener('click', function(e){
+        const btn = e.target.closest('.login-book-slot-btn');
+        if (btn) {
+            const bookingDetails = {
+                room: btn.dataset.room, date: btn.dataset.date,
+                start: btn.dataset.start, end: btn.dataset.end,
+            };
+            sessionStorage.setItem('tempBookingDetails', JSON.stringify(bookingDetails));
+            loginBookingModal.hide();
+            document.getElementById('loginAuthForm').reset();
+            loginAuthModal.show();
+        }
+    });
+    
+    document.getElementById('loginAuthForm').addEventListener('submit', function(e){
+        e.preventDefault();
+        const btn = e.target.querySelector('button[type="submit"]');
+        const originalText = btn.innerHTML;
+        const authModalEl = document.getElementById('loginAuthModal');
+        showLoading(btn);
+        const username = document.getElementById('authUsername').value;
+        const password = document.getElementById('authPassword').value;
+        secureRun.withSuccessHandler(res => {
+            hideLoading(btn, originalText);
+            if (res.status === 'success') {
+                window.SESSION_TOKEN = res.token;
+                sessionStorage.setItem('username', res.username);
+                authModalEl.addEventListener('hidden.bs.modal', () => {
+                    const tempBooking = JSON.parse(sessionStorage.getItem('tempBookingDetails'));
+                    const tempSpecialBooking = JSON.parse(sessionStorage.getItem('tempSpecialBookingDetails'));
+                    
+                    if (tempSpecialBooking) {
+                        sessionStorage.removeItem('tempSpecialBookingDetails');
+                        if (tempSpecialBooking.room === 'Smart Classroom') {
+                            handleSmartClassroomLoginSuccess(res.username);
+                        } else {
+                            openPublicNbuBookingModal(tempSpecialBooking.room);
+                        }
+                    } else if (tempBooking) {
+                        sessionStorage.removeItem('tempBookingDetails');
+                        
+                        showGlobalLoader('loading'); 
+                        
+                        secureRun
+                            .withSuccessHandler(scheduleResponse => {
+                                hideGlobalLoader(); 
+                                if (scheduleResponse.userHasBooking) {
+                                    showNotification('คุณสามารถจองห้องทั่วไปได้เพียง 1 ครั้งต่อวันเท่านั้น', 'warning');
+                                } else {
+                                    openLoginConfirmationModal(res.username, tempBooking);
+                                }
+                            })
+                            .withFailureHandler(err => {
+                                hideGlobalLoader(); 
+                                showNotification('เกิดข้อผิดพลาดในการตรวจสอบการจอง: ' + err.message, 'error');
+                            })
+                            .getReservationsByDate(tempBooking.date, 'all', res.username);
+                    }
+                }, { once: true });
+                loginAuthModal.hide();
+            } else {
+                showNotification(res.message, 'error');
+            }
+        }).withFailureHandler(err => {
+            hideLoading(btn, originalText);
+            showNotification('Login failed: ' + err.message, 'error');
+        }).checkLogin(username, password);
+    });
+    
+    document.getElementById('authShowRegister').addEventListener('click', (e) => {
+        e.preventDefault();
+        loginAuthModal.hide();
+        document.getElementById('loginAuthModal').addEventListener('hidden.bs.modal', () => showNotification('contactLibrarianForRegister', 'info'), { once: true });
+    });
+
+    document.getElementById('authShowForgotPassword').addEventListener('click', (e) => {
+        e.preventDefault();
+        showNotification('contactLibrarianForReset', 'info');
+    });
+    
+    document.getElementById('registerModal').addEventListener('hidden.bs.modal', () => {
+        if(sessionStorage.getItem('tempBookingDetails') || sessionStorage.getItem('tempSpecialBookingDetails')) {
+            document.getElementById('loginAuthForm').reset();
+            loginAuthModal.show();
+        }
+    });
+    
+    document.getElementById('submit-login-booking-btn').addEventListener('click', function(e) {
+        const form = document.getElementById('loginConfirmationForm');
+        const endTimeWarning = document.getElementById('end-time-warning');
+        if (endTimeWarning.textContent) {
+            showNotification('correctTimeSelection', 'error');
+            return;
+        }
+        if(!form.checkValidity()){ form.reportValidity(); return; }
+        const btn = e.target;
+        const originalText = btn.innerHTML;
+        showLoading(btn);
+        const startTime = `${document.getElementById('login_start_hour').value}:${document.getElementById('login_start_minute').value}`;
+        const endTime = `${document.getElementById('login_end_hour').value}:${document.getElementById('login_end_minute').value}`;
+        const data = {
+            user: document.getElementById('login_user').value,
+            room: document.getElementById('login_room').value,
+            date: document.getElementById('login_date').value,
+            startTime: startTime, endTime: endTime,
+            numberOfPeople: document.getElementById('login_people').value,
+            purpose: document.getElementById('login_purpose').value,
+            remarks: document.getElementById('login_remarks').value
+        };
+        secureRun.withSuccessHandler(res => {
+            hideLoading(btn, originalText);
+            const confirmationModalInstance = bootstrap.Modal.getInstance(document.getElementById('loginConfirmationModal'));
+
+            if (res.status === 'success') {
+                if (confirmationModalInstance) confirmationModalInstance.hide();
+                bookingSuccessModal.show();
+            } else {
+                if (confirmationModalInstance) confirmationModalInstance.hide();
+                setTimeout(() => {
+                  showNotification(res.message, res.status || 'error');
+                }, 500);
+            }
+        }).withFailureHandler(err => {
+            hideLoading(btn, originalText);
+            showNotification('Error: ' + err.message, 'error');
+        }).addReservationByUser(data);
+    });
+    
+    document.getElementById('bookingSuccessModal').addEventListener('hidden.bs.modal', () => {
+        loginContainer.classList.add('d-none');
+        statusContainer.classList.remove('d-none');
+        refreshAllBookingData(false);
+    });
+
+  });
+
+
+    // =====================================================================
+    // 📱 QR LOGIN: แสดง QR → มือถือสแกน (กล้อง/Google Lens/แอปใดก็ได้) → กรอกรหัสบนมือถือ → คอมเข้าสู่ระบบเอง
+    // =====================================================================
+    (function () {
+      let qrState = null, qrPollTimer = null, qrCountdownTimer = null, qrPolling = false, qrModal = null;
+      const els = {};
+      const T = (th, en) => (typeof currentLang !== 'undefined' && currentLang === 'en') ? en : th;
+
+      function setQrStatus(html, cls) {
+        els.status.className = 'mt-3 fw-bold ' + (cls || '');
+        els.status.innerHTML = html;
+      }
+
+      function stopQr() {
+        clearInterval(qrPollTimer); clearInterval(qrCountdownTimer);
+        qrPollTimer = qrCountdownTimer = null;
+        qrState = null; qrPolling = false;
+      }
+
+      function showRefresh() { els.refresh.classList.remove('d-none'); }
+
+      function expireQr() {
+        stopQr();
+        els.verifyBox.classList.add('d-none');
+        els.canvas.innerHTML = '<div class="text-muted p-5"><i class="bi bi-clock-history fs-1"></i></div>';
+        els.timer.textContent = '';
+        setQrStatus(T('QR Code หมดอายุแล้ว', 'QR code expired'), 'text-danger');
+        showRefresh();
+      }
+
+      function renderSteps() {
+        els.steps.innerHTML = T(
+          '<li>สแกน QR ด้านล่างด้วย<b>กล้องมือถือ</b>, <b>Google Lens</b> หรือแอปสแกน QR ใดก็ได้</li><li>เปิดลิงก์ แล้วกรอก <b>Username</b> และ <b>Password</b> บนมือถือ</li><li>ตรวจว่า<b>ตัวเลขยืนยัน</b>ตรงกัน แล้วกดยืนยันบนมือถือ หน้านี้จะเข้าสู่ระบบเอง</li>',
+          '<li>Scan the QR code with your <b>phone camera</b>, <b>Google Lens</b> or any QR app</li><li>Open the link and enter your <b>Username</b> and <b>Password</b> on the phone</li><li>Check the <b>verification number</b> matches, confirm on the phone and this page signs in automatically</li>');
+        els.note.textContent = T('ไม่ต้องใช้ LINE หรือติดตั้งแอปเพิ่ม', 'No LINE or extra app needed');
+        els.refresh.textContent = T('สร้าง QR ใหม่', 'New QR code');
+      }
+
+      function pollQr() {
+        if (!qrState || qrPolling) return;
+        qrPolling = true;
+        const current = qrState;
+        secureRun
+          .withSuccessHandler(r => {
+            qrPolling = false;
+            if (qrState !== current || !r) return;
+            if (r.status === 'success') {
+              stopQr();
+              window.SESSION_TOKEN = r.token;
+              try { sessionStorage.setItem('username', r.username); sessionStorage.setItem('userType', r.userType); } catch (e) {}
+              els.timer.textContent = '';
+              // Apps Script ให้เปลี่ยนหน้าหลักได้เฉพาะเมื่อผู้ใช้คลิกเอง จึงแสดงปุ่มให้กด (ลองเปลี่ยนหน้าอัตโนมัติด้วย ถ้าเบราว์เซอร์อนุญาต)
+              const safeUrl = /^https:\/\//.test(r.redirectUrl || '') ? r.redirectUrl : '';
+              setQrStatus('✅ ' + T('ยืนยันตัวตนสำเร็จ กำลังเปิดหน้าระบบ...', 'Verified! Opening...') +
+                '<div class="mt-2"><span class="spinner-border spinner-border-sm text-success"></span></div>', 'text-success');
+              const showGoButton = () => setQrStatus('✅ ' + T('ยืนยันตัวตนสำเร็จ', 'Verified!') +
+                `<div class="mt-3"><a href="${safeUrl}" target="_top" id="qr-login-go" class="btn btn-success btn-lg px-5"><i class="bi bi-box-arrow-in-right me-2"></i>${T('เข้าสู่ระบบ', 'Continue')}</a></div>`, 'text-success');
+              if (window.notifyPortalLogin) window.notifyPortalLogin(r); // เปิดผ่าน GitHub: หน้า GitHub จะเปลี่ยนหน้าให้เอง
+              if (/^admin/.test(r.userType || '') && /\/admin-console\.html#token=/.test(safeUrl)) {
+                // admin: ให้กดปุ่มไป Admin Console (GitHub) เพราะ Google ไม่ให้เปลี่ยนหน้าเองโดยไม่คลิก
+                setQrStatus('✅ ' + T('ยืนยันตัวตนสำเร็จ (ผู้ดูแลระบบ)', 'Verified (Administrator)') +
+                  `<div class="mt-3"><a href="${safeUrl}" target="_top" id="qr-login-go" class="btn btn-success btn-lg px-4"><i class="bi bi-shield-lock me-2"></i>${T('ไปที่ Admin Console', 'Open Admin Console')}</a></div>`, 'text-success');
+              } else {
+                openAppInPlace(r, showGoButton);
+              }
+            } else if (r.status === 'scanned') {
+              setQrStatus('📱 ' + T('เปิดหน้ายืนยันบนมือถือแล้ว กรุณากรอกรหัสผ่านบนมือถือ', 'Opened on phone — please enter your password there'), 'text-warning');
+            } else if (r.status === 'cancelled') {
+              stopQr();
+              setQrStatus(T('ยกเลิกการเข้าสู่ระบบแล้ว', 'Sign-in was cancelled'), 'text-danger');
+              showRefresh();
+            } else if (r.status === 'expired') {
+              expireQr();
+            }
+          })
+          .withFailureHandler(() => { qrPolling = false; })
+          .pollQrLogin(current.code, current.pollKey);
+      }
+
+      // เปิดหน้า user/admin แทนที่หน้านี้ทันที โดยไม่ต้องเปลี่ยนหน้าหลัก (Apps Script บล็อกการเปลี่ยนหน้าที่ไม่ได้มาจากการคลิก)
+      function openAppInPlace(r, onFail) {
+        secureRun
+          .withSuccessHandler(res => {
+            if (!res || !res.html) { onFail(); return; }
+            const page = res.page === 'admin' ? 'admin' : 'user';
+            // เปลี่ยน URL บนแถบที่อยู่ ให้กดรีเฟรชแล้วยังอยู่ในหน้าระบบ (ไม่ต้องคลิก)
+            try { google.script.history.replace(null, { page: page, token: r.token }); } catch (e) {}
+            const shim = '<script>window.google = window.parent.google;<\/script>';
+            const html = /<head[^>]*>/i.test(res.html) ? res.html.replace(/<head[^>]*>/i, m => m + shim) : shim + res.html;
+            const frame = document.createElement('iframe');
+            frame.title = page === 'admin' ? 'Admin Dashboard' : 'User Dashboard';
+            frame.setAttribute('style', 'position:fixed;top:0;left:0;width:100%;height:100%;border:0;z-index:2147483647;background:#fff;');
+            document.body.appendChild(frame);
+            const doc = frame.contentDocument;
+            doc.open(); doc.write(html); doc.close();
+            try { if (qrModal) qrModal.hide(); } catch (e) {}
+            document.body.style.overflow = 'hidden';
+            // admin: ปุ่มไปหน้า Admin Console (มีตัวเลข/แจ้งเตือนบนแท็บ) ต้องคลิกเพราะ Google ไม่ให้เปลี่ยนหน้าเอง
+            if (page === 'admin' && /^https:\/\/[^#]+\/admin-console\.html#token=/.test(r.redirectUrl || '')) {
+              const go = document.createElement('a');
+              go.href = r.redirectUrl; go.target = '_top';
+              go.className = 'btn btn-warning shadow';
+              go.setAttribute('style', 'position:fixed;right:16px;bottom:16px;z-index:2147483647;');
+              go.innerHTML = '<i class="bi bi-bell-fill me-1"></i> ' + T('เปิดใน Admin Console (แจ้งเตือนบนแท็บ)', 'Open in Admin Console (tab alerts)');
+              document.body.appendChild(go);
+            }
+          })
+          .withFailureHandler(() => onFail())
+          .getAppPageHtml();
+      }
+
+      window.nbuOpenAppInPlace = openAppInPlace;
+
+      function startQr() {
+        stopQr();
+        renderSteps();
+        els.refresh.classList.add('d-none');
+        els.timer.textContent = '';
+        els.verifyBox.classList.add('d-none');
+        els.canvas.innerHTML = '<div class="spinner-border text-primary my-5"></div>';
+        setQrStatus(T('กำลังสร้าง QR Code...', 'Generating QR code...'), 'text-muted');
+        secureRun
+          .withSuccessHandler(res => {
+            if (!res || !res.code) { setQrStatus(T('สร้าง QR ไม่สำเร็จ', 'Could not create QR code'), 'text-danger'); showRefresh(); return; }
+            qrState = res;
+            els.canvas.innerHTML = '';
+            new QRCode(els.canvas, { text: res.qrUrl, width: 240, height: 240, correctLevel: QRCode.CorrectLevel.M });
+            els.verify.textContent = res.verify;
+            els.verifyBox.classList.remove('d-none');
+            setQrStatus(T('รอการสแกน QR Code...', 'Waiting for scan...'), 'text-primary');
+            const expiresAt = Date.now() + res.expiresInSec * 1000;
+            qrCountdownTimer = setInterval(() => {
+              const s = Math.max(0, Math.round((expiresAt - Date.now()) / 1000));
+              els.timer.textContent = T(`QR หมดอายุใน ${s} วินาที`, `Expires in ${s}s`);
+              if (s <= 0) expireQr();
+            }, 1000);
+            qrPollTimer = setInterval(pollQr, 2000);
+          })
+          .withFailureHandler(err => { setQrStatus(err.message, 'text-danger'); showRefresh(); })
+          .createQrLogin();
+      }
+
+      document.addEventListener('DOMContentLoaded', () => {
+        const btn = document.getElementById('qr-login-btn');
+        const modalEl = document.getElementById('qrLoginModal');
+        if (!btn || !modalEl) return;
+        ['canvas', 'status', 'timer', 'refresh', 'steps', 'note'].forEach(k => els[k] = document.getElementById('qr-login-' + k));
+        els.verify = document.getElementById('qr-login-verify');
+        els.verifyBox = document.getElementById('qr-login-verify-box');
+        qrModal = new bootstrap.Modal(modalEl);
+        btn.addEventListener('click', e => {
+          e.preventDefault();
+          if (typeof QRCode === 'undefined') { showNotification(T('โหลดตัวสร้าง QR ไม่สำเร็จ กรุณารีเฟรชหน้า', 'QR library failed to load, please refresh'), 'error'); return; }
+          qrModal.show();
+          startQr();
+        });
+        els.refresh.addEventListener('click', startQr);
+        modalEl.addEventListener('hidden.bs.modal', stopQr);
+      });
+    })();
+
+
+    // =====================================================================
+    // 📱 QR จองห้องบนมือถือ: คลิกช่องเวลาว่าง → หน้าต่างยืนยันตัวตนจะแสดง QR ของห้องและเวลานั้น
+    // (แสดงเมื่อตั้งค่า MOBILE_PAGE_URL ใน Script Properties แล้ว)
+    // =====================================================================
+    (function () {
+      let mobilePageUrl = '';
+      function renderBookQr() {
+        const box = document.getElementById('auth-mobile-book');
+        const qrEl = document.getElementById('auth-mobile-book-qr');
+        if (!box || !qrEl) return;
+        let b = null;
+        try {
+          if (!sessionStorage.getItem('tempSpecialBookingDetails')) b = JSON.parse(sessionStorage.getItem('tempBookingDetails') || 'null');
+        } catch (e) {}
+        if (!mobilePageUrl || !b || !b.room || !b.date || !b.start || !b.end || typeof QRCode === 'undefined') { box.classList.add('d-none'); return; }
+        // QR ใช้แค่ตัวอักษร/ตัวเลข (ชื่อห้องเข้ารหัส base64url, เวลาไม่มี :) เพื่อไม่ให้แอปสแกนบางตัวตีความชื่อห้องผิด
+        const b64url = s => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        const hhmm = s => String(s).replace(':', '').padStart(4, '0');
+        const baseParams = { a: 'book', r: b64url(b.room), d: String(b.date).replace(/-/g, ''), s: hhmm(b.start), e: hhmm(b.end) };
+        const draw = (watch) => {
+          const url = mobilePageUrl + '?' + new URLSearchParams(Object.assign({}, baseParams, watch ? { w: watch.code } : {})).toString();
+          qrEl.innerHTML = '';
+          new QRCode(qrEl, { text: url, width: 170, height: 170, correctLevel: QRCode.CorrectLevel.M });
+          if (watch) startWatch(watch);
+        };
+        stopWatch();
+        qrEl.innerHTML = '<div class="spinner-border spinner-border-sm text-primary my-5"></div>';
+        document.getElementById('auth-mobile-book-info').textContent = `${b.room} · ${b.start} - ${b.end}`;
+        box.classList.remove('d-none');
+        // รหัสติดตาม: ให้หน้านี้รู้เมื่อมือถือจองสำเร็จ (ถ้าขอไม่สำเร็จ ยังจองผ่าน QR ได้ตามปกติ)
+        secureRun.withSuccessHandler(w => draw(w && w.code ? w : null)).withFailureHandler(() => draw(null)).createBookWatch();
+      }
+
+      // ---------- มือถือจองสำเร็จ → แสดง "จองสำเร็จ" แล้วปิดหน้าต่างเอง ----------
+      let watchTimer = null, watchBusy = false, watchState = null;
+      function stopWatch() { clearInterval(watchTimer); watchTimer = null; watchState = null; watchBusy = false; }
+      function startWatch(w) {
+        stopWatch();
+        watchState = w;
+        watchTimer = setInterval(() => {
+          if (!watchState || watchBusy) return;
+          watchBusy = true;
+          const cur = watchState;
+          secureRun.withSuccessHandler(r => {
+            watchBusy = false;
+            if (watchState !== cur || !r) return;
+            if (r.status === 'booked') { stopWatch(); showBookedAndClose(r); }
+            else if (r.status === 'expired') stopWatch();
+          }).withFailureHandler(() => { watchBusy = false; }).pollBookWatch(cur.code, cur.pollKey);
+        }, 2000);
+      }
+      function showBookedAndClose(r) {
+        const modalEl = document.getElementById('loginAuthModal');
+        const body = modalEl && modalEl.querySelector('.modal-body');
+        if (!body) return;
+        const en = typeof currentLang !== 'undefined' && currentLang === 'en';
+        Array.from(body.children).forEach(el => { el.dataset.hiddenForBooked = '1'; el.style.setProperty('display', 'none', 'important'); });
+        const done = document.createElement('div');
+        done.id = 'auth-mobile-booked';
+        done.className = 'text-center py-4';
+        done.innerHTML = `<i class="bi bi-check-circle-fill text-success" style="font-size:4rem"></i>
+          <h4 class="fw-bold mt-3">${en ? 'Booking completed' : 'จองสำเร็จ'}</h4>
+          <p class="mb-1">${String(r.room || '').replace(/[<>&"]/g, '')} · ${r.start || ''} - ${r.end || ''}</p>
+          <p class="text-muted small mb-0">${r.autoApproved ? (en ? 'Approved automatically' : 'ได้รับการอนุมัติอัตโนมัติแล้ว') : (en ? 'Waiting for staff approval' : 'รอการอนุมัติจากเจ้าหน้าที่')}</p>`;
+        body.appendChild(done);
+        try { sessionStorage.removeItem('tempBookingDetails'); } catch (e) {}
+        setTimeout(() => {
+          try { bootstrap.Modal.getOrCreateInstance(modalEl).hide(); } catch (e) {}
+          if (typeof refreshAllBookingData === 'function') { try { refreshAllBookingData(true); } catch (e) {} }
+        }, 3000);
+      }
+      function restoreAuthModal() {
+        const done = document.getElementById('auth-mobile-booked');
+        if (!done) return;
+        const body = done.parentNode;
+        done.remove();
+        Array.from(body.children).forEach(el => { if (el.dataset.hiddenForBooked) { el.style.removeProperty('display'); delete el.dataset.hiddenForBooked; } });
+      }
+      document.addEventListener('DOMContentLoaded', () => {
+        const modalEl = document.getElementById('loginAuthModal');
+        if (modalEl) {
+          modalEl.addEventListener('show.bs.modal', () => { restoreAuthModal(); renderBookQr(); });
+          modalEl.addEventListener('hidden.bs.modal', () => { stopWatch(); restoreAuthModal(); });
+        }
+        secureRun.withSuccessHandler(url => { mobilePageUrl = url || ''; }).getMobilePageUrl();
+      });
+    })();
+
+
+    // =====================================================================
+    // 🌐 PORTAL: ถ้าหน้านี้เปิดผ่านลิงก์ GitHub (หน้าหลัก) ให้บอกหน้า GitHub เมื่อ login สำเร็จ
+    // หน้า GitHub เปลี่ยนหน้าเองได้ทันที (admin → Admin Console, user → หน้า user) โดยไม่ต้องคลิก
+    // ส่งเฉพาะไปที่โดเมนใน MOBILE_PAGE_URL เท่านั้น ถ้าเปิดลิงก์ Apps Script ตรง ๆ สัญญาณจะไม่ถูกส่งไปที่ใคร
+    // =====================================================================
+    (function () {
+      let portalOrigin = null;
+      secureRun.withSuccessHandler(u => { try { portalOrigin = u ? new URL(u).origin : null; } catch (e) {} }).getMobilePageUrl();
+      window.notifyPortalLogin = function (r) {
+        if (!portalOrigin || !r || !r.token) return;
+        try {
+          window.top.postMessage({ source: 'nbu-login', type: 'login', token: r.token, userType: r.userType || '', redirectUrl: r.redirectUrl || '' }, portalOrigin);
+        } catch (e) {}
+      };
+    })();
+</script>
+  <script>
+    // บน GitHub หน้านี้เป็นหน้าหลักของแท็บ จึงเปลี่ยนหน้าได้เองเสมอ ไม่ต้องโหลดหน้าระบบแทนที่
+    window.nbuOpenAppInPlace = function () {};
+    // จำการเข้าสู่ระบบ: ถ้ายัง login อยู่ ไปหน้าระบบทันที
+    (function () {
+      var s = window.NBU_SESSION;
+      if (!s || !s.token) return;
+      fetch(window.NBU_API_URL, { method: 'POST', body: JSON.stringify({ api_action: 'whoami', token: s.token }) })
+        .then(function (r) { return r.json(); })
+        .then(function (me) {
+          if (me && me.status === 'success') location.replace(window.NBU_TARGET_FOR({ token: s.token, userType: me.userType }));
+          else window.NBU_CLEAR_SESSION();
+        }).catch(function () {});
+    })();
+  </script>
+</body>
+</html>

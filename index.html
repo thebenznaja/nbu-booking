@@ -454,6 +454,8 @@
     // ---------- 3) หน้าหลัก (เปิดลิงก์นี้ตรง ๆ): แสดงหน้าระบบจองห้องเต็มจอ ----------
     // เมื่อ login สำเร็จ (QR หรือรหัสผ่าน) หน้าระบบจะส่งสัญญาณมา แล้วหน้านี้เปลี่ยนหน้าให้เองโดยไม่ต้องคลิก
     function flowPortal() {
+      location.replace('login.html' + location.hash); // หน้า login/หน้าระบบอยู่บน GitHub แล้ว
+      return;
       document.querySelector('.app').style.display = 'none';
       document.body.className = '';
       document.body.style.margin = '0';
