@@ -356,6 +356,7 @@
         <button type="submit" id="loginButton" class="btn btn-primary w-100 py-2" data-lang-key="login">Login</button>
       </form>
       <div class="d-flex align-items-center my-2 text-muted small"><hr class="flex-grow-1"><span class="mx-2" data-lang-key="orText">หรือ</span><hr class="flex-grow-1"></div>
+      <button type="button" id="open-on-phone-btn" class="btn btn-outline-dark w-100 py-2 mb-2 d-none"><i class="bi bi-phone me-2"></i><span data-lang-key="openOnPhone">สแกน QR เพื่อใช้งานบนมือถือ</span></button>
       <button type="button" id="qr-login-btn" class="btn btn-outline-primary w-100 py-2"><i class="bi bi-qr-code-scan me-2"></i><span data-lang-key="qrLogin">เข้าสู่ระบบด้วย QR Code (สแกนจากมือถือ)</span></button>
 
       <div class="d-grid gap-2 my-3">
@@ -449,6 +450,22 @@
       <button class="btn btn-secondary w-100 mt-4" id="back-to-login-from-status"><i class="bi bi-arrow-left-circle me-2"></i><span data-lang-key="backToLogin">กลับไปหน้า Login</span></button>
     </div>
 
+  </div>
+
+  <div class="modal fade" id="openOnPhoneModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title"><i class="bi bi-phone me-2"></i><span data-lang-key="openOnPhoneTitle">ใช้งานบนมือถือ</span></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body text-center">
+          <p class="mb-3" data-lang-key="openOnPhoneHelp">สแกนด้วยกล้องมือถือหรือ Google Lens เพื่อเปิดระบบจองห้องบนมือถือ</p>
+          <div id="open-on-phone-qr" class="d-inline-block p-2 bg-white border rounded" style="min-width:236px;min-height:236px"></div>
+          <div class="small text-muted mt-2 text-break" id="open-on-phone-url"></div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div class="modal fade" id="qrLoginModal" tabindex="-1">
@@ -1033,6 +1050,9 @@
       qrLogin: 'เข้าสู่ระบบด้วย QR Code (สแกนจากมือถือ)',
       qrLoginTitle: 'เข้าสู่ระบบด้วย QR Code',
       orText: 'หรือ',
+      openOnPhone: 'สแกน QR เพื่อใช้งานบนมือถือ',
+      openOnPhoneTitle: 'ใช้งานบนมือถือ',
+      openOnPhoneHelp: 'สแกนด้วยกล้องมือถือหรือ Google Lens เพื่อเปิดระบบจองห้องบนมือถือ',
       scanToBookOnPhone: 'หรือสแกนเพื่อจองห้องนี้บนมือถือ',
       currentRoomStatusTitle: 'ตารางสถานะห้องปัจจุบัน',
       refresh: 'รีเฟรช',
@@ -1175,6 +1195,9 @@
       qrLogin: 'Sign in with QR code (scan with phone)',
       qrLoginTitle: 'Sign in with QR code',
       orText: 'or',
+      openOnPhone: 'Scan QR to use on your phone',
+      openOnPhoneTitle: 'Use on your phone',
+      openOnPhoneHelp: 'Scan with your phone camera or Google Lens to open the booking system on your phone',
       scanToBookOnPhone: 'Or scan to book this room on your phone',
       currentRoomStatusTitle: 'Current Room Status',
       refresh: 'Refresh',
@@ -3255,6 +3278,27 @@
         } catch (e) {}
       };
     })();
+
+    // =====================================================================
+    // 📱 ปุ่ม "สแกน QR เพื่อใช้งานบนมือถือ": QR ของลิงก์หลักบน GitHub (ไม่ติดปัญหามือถือ login Google หลายบัญชี)
+    // =====================================================================
+    document.addEventListener('DOMContentLoaded', () => {
+      const btn = document.getElementById('open-on-phone-btn');
+      const modalEl = document.getElementById('openOnPhoneModal');
+      if (!btn || !modalEl) return;
+      secureRun.withSuccessHandler(url => {
+        if (!url || typeof QRCode === 'undefined') return;
+        btn.classList.remove('d-none');
+        btn.addEventListener('click', e => {
+          e.preventDefault();
+          const box = document.getElementById('open-on-phone-qr');
+          box.innerHTML = '';
+          new QRCode(box, { text: url, width: 220, height: 220, correctLevel: QRCode.CorrectLevel.M });
+          document.getElementById('open-on-phone-url').textContent = url;
+          bootstrap.Modal.getOrCreateInstance(modalEl).show();
+        });
+      }).getMobilePageUrl();
+    });
 </script>
   <script>
     // บน GitHub หน้านี้เป็นหน้าหลักของแท็บ จึงเปลี่ยนหน้าได้เองเสมอ ไม่ต้องโหลดหน้าระบบแทนที่
