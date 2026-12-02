@@ -1,6 +1,139 @@
 <!DOCTYPE html>
 <html lang="th">
 <head>
+
+  <script>
+    // =====================================================================
+    // NBU Booking บน GitHub Pages: แทน google.script.run ด้วยการเรียก API ของ Apps Script (fetch)
+    // ไม่ต้องเปิดหน้า script.google.com จึงไม่ติดปัญหามือถือ login Google หลายบัญชี
+    // ทุกคำขอผ่าน secureCall ชุดเดิมบน server (ตรวจ token และสิทธิ์เหมือนเดิม)
+    // =====================================================================
+    (function () {
+      var API_URL = 'https://script.google.com/macros/s/AKfycbwWb5_8v9kXIrLC1Esm-wLTMjnSMEpG2ifcw7oz4JqDhHmdtn4iblHgtdi10wY6x9mr/exec';
+      var SESSION_KEY = 'nbu_web_session';
+      var base = location.href.replace(/[?#].*$/, '').replace(/[^\/]*$/, '');
+      var pages = { login: base + 'login.html', user: base + 'user.html', console: base + 'admin-console.html' };
+      window.NBU_API_URL = API_URL;
+      window.NBU_PAGES = pages;
+
+      function saveSession(r) {
+        try { localStorage.setItem(SESSION_KEY, JSON.stringify({ token: r.token, username: r.username, userType: r.userType || '' })); } catch (e) {}
+      }
+      function clearSession() { try { localStorage.removeItem(SESSION_KEY); localStorage.removeItem('nbu_admin_token'); } catch (e) {} }
+      function readSession() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { return null; } }
+      window.NBU_SESSION = readSession();
+      window.NBU_CLEAR_SESSION = clearSession;
+      // admin → Admin Console (มีแจ้งเตือนบนแท็บ), user → หน้า user บน GitHub
+      window.NBU_TARGET_FOR = function (r) {
+        return /^admin/.test(r.userType || '') ? pages.console + '#token=' + encodeURIComponent(r.token) : pages.user;
+      };
+
+      function sleep(ms) { return new Promise(function (res) { setTimeout(res, ms); }); }
+      async function rpc(token, name, args) {
+        var body = { api_action: 'rpc', token: token || '', name: name, args: args || [] };
+        if (name === 'checkLogin') body.remember = true; // จำการเข้าสู่ระบบ 30 วัน
+        var lastErr = null;
+        for (var attempt = 0; attempt < 3; attempt++) { // ลองใหม่อัตโนมัติเมื่อเครือข่าย/ระบบไม่ว่างชั่วคราว
+          try {
+            var res = await fetch(API_URL, { method: 'POST', body: JSON.stringify(body) }); // text/plain: ไม่ต้องมี preflight
+            return await res.json();
+          } catch (e) { lastErr = e; await sleep(700 * (attempt + 1)); }
+        }
+        return { ok: false, m: 'เชื่อมต่อไม่สำเร็จ กรุณาลองใหม่ (' + (lastErr && lastErr.message) + ')' };
+      }
+
+      function makeRunner(state) {
+        return new Proxy({}, {
+          get: function (_, prop) {
+            if (prop === 'withSuccessHandler') return function (h) { return makeRunner(Object.assign({}, state, { s: h })); };
+            if (prop === 'withFailureHandler') return function (h) { return makeRunner(Object.assign({}, state, { f: h })); };
+            if (prop === 'withUserObject') return function (o) { return makeRunner(Object.assign({}, state, { u: o })); };
+            if (typeof prop !== 'string' || prop === 'then') return undefined;
+            return function () {
+              var args = Array.prototype.slice.call(arguments);
+              var token = '', name = prop, callArgs = args;
+              if (prop === 'secureCall') { token = args[0] || ''; name = args[1]; callArgs = args[2] || []; }
+              var ok = function (v) { if (state.s) state.s(v, state.u); };
+              if (name === 'getWebAppUrl') { setTimeout(function () { ok(pages.login); }, 0); return; } // logout/หมดอายุ → หน้า login บน GitHub
+              if (name === 'logoutSession') clearSession();
+              rpc(token, name, callArgs).then(function (d) {
+                if (d && d.ok) {
+                  var v = d.v;
+                  if (name === 'checkLogin' && v && v.status === 'success') {
+                    saveSession(v);
+                    v = Object.assign({}, v, { redirectUrl: window.NBU_TARGET_FOR(v) });
+                  }
+                  if (name === 'pollQrLogin' && v && v.status === 'success') { // QR login: หน้านี้เปลี่ยนหน้าเองได้ทันที
+                    saveSession(v);
+                    location.href = window.NBU_TARGET_FOR(v);
+                    return;
+                  }
+                  ok(v);
+                } else {
+                  var m = (d && d.m) || 'เกิดข้อผิดพลาด';
+                  if (/SESSION_EXPIRED/.test(m)) clearSession();
+                  var err = new Error(m);
+                  if (state.f) state.f(err, state.u); else console.error(err);
+                }
+              });
+            };
+          }
+        });
+      }
+
+      window.google = {
+        script: {
+          get run() { return makeRunner({}); },
+          history: { replace: function () {}, push: function () {}, setChangeHandler: function () {} },
+          url: { getLocation: function (cb) { cb({ parameter: {}, parameters: {}, hash: '' }); } },
+          host: { close: function () {} }
+        }
+      };
+    })();
+  </script>
+
+  <script>
+    // =====================================================================
+    // โหลดหน้าระบบ (user/admin) ล่าสุดจาก Apps Script ผ่าน API แล้วแสดงในหน้านี้
+    // ไม่ฝังหน้า script.google.com จึงไม่ติดปัญหามือถือ login Google หลายบัญชี
+    // และเมื่อแก้หน้าใน Apps Script หน้า GitHub จะได้หน้าใหม่ทันที (ไม่ต้อง build ใหม่)
+    // =====================================================================
+    window.nbuLoadApp = function (token, expectPage, frame, msgEl, onDone) {
+      function fail(text) {
+        if (!msgEl) return;
+        msgEl.style.display = 'block';
+        msgEl.innerHTML = 'โหลดหน้าระบบไม่สำเร็จ<br><small>' + String(text || '').replace(/[<>&]/g, '') + '</small><br><br>' +
+          '<button type="button" onclick="location.reload()" style="padding:8px 20px;border-radius:8px;border:1px solid #0d6efd;background:#0d6efd;color:#fff">ลองใหม่</button>';
+      }
+      var attempt = 0;
+      (function load() {
+        fetch(window.NBU_API_URL, { method: 'POST', body: JSON.stringify({ api_action: 'rpc', token: token, name: 'getAppPageHtml', args: [] }) })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (!d || !d.ok) {
+              var m = (d && d.m) || '';
+              if (/SESSION_EXPIRED|FORBIDDEN/.test(m)) { window.NBU_CLEAR_SESSION(); location.replace(window.NBU_PAGES.login); return; }
+              throw new Error(m || 'error');
+            }
+            var res = d.v || {};
+            if (!res.html) throw new Error('empty page');
+            if (expectPage && res.page !== expectPage) { if (onDone) onDone(res, false); return; }
+            var shim = '<script>window.google = window.parent.google;<\/script>';
+            var html = /<head[^>]*>/i.test(res.html) ? res.html.replace(/<head[^>]*>/i, function (m) { return m + shim; }) : shim + res.html;
+            var doc = frame.contentDocument;
+            doc.open(); doc.write(html); doc.close();
+            frame.style.display = 'block';
+            if (msgEl) msgEl.style.display = 'none';
+            if (onDone) onDone(res, true);
+          })
+          .catch(function (e) {
+            if (attempt++ < 2) { setTimeout(load, 800 * attempt); return; } // ลองใหม่อัตโนมัติ
+            fail(e && e.message);
+          });
+      })();
+    };
+  </script>
+
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>NBU Admin</title>
@@ -130,7 +263,7 @@
 
     // รับสัญญาณจากหน้า admin (Apps Script) ที่อยู่ในกรอบ
     window.addEventListener('message', e => {
-      const okOrigin = /^https:\/\/([a-z0-9-]+\.)*googleusercontent\.com$/.test(e.origin) || e.origin === 'https://script.google.com';
+      const okOrigin = e.origin === location.origin || /^https:\/\/([a-z0-9-]+\.)*googleusercontent\.com$/.test(e.origin) || e.origin === 'https://script.google.com';
       const d = e.data;
       if (!okOrigin || !d || d.source !== 'nbu-admin') return;
       if (d.type === 'count') {
@@ -154,8 +287,11 @@
       document.getElementById('login-box').style.display = 'none';
       document.getElementById('loading').style.display = 'none';
       const frame = document.getElementById('app-frame');
-      frame.src = API_URL + '?page=admin&token=' + encodeURIComponent(token);
-      frame.style.display = 'block';
+      document.getElementById('loading').style.display = 'block';
+      // โหลดหน้า admin ผ่าน API (ไม่ฝังหน้า script.google.com → ไม่ติดปัญหามือถือ login หลายบัญชี)
+      window.nbuLoadApp(token, 'admin', frame, document.getElementById('loading'), function (res, ok) {
+        if (!ok) { store.del(TOKEN_KEY); frame.style.display = 'none'; showLogin('บัญชีนี้ไม่ใช่ผู้ดูแลระบบ'); }
+      });
       renderTab();
       setupNotifyPill();
     }

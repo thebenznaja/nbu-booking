@@ -19,7 +19,7 @@
       function saveSession(r) {
         try { localStorage.setItem(SESSION_KEY, JSON.stringify({ token: r.token, username: r.username, userType: r.userType || '' })); } catch (e) {}
       }
-      function clearSession() { try { localStorage.removeItem(SESSION_KEY); } catch (e) {} }
+      function clearSession() { try { localStorage.removeItem(SESSION_KEY); localStorage.removeItem('nbu_admin_token'); } catch (e) {} }
       function readSession() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { return null; } }
       window.NBU_SESSION = readSession();
       window.NBU_CLEAR_SESSION = clearSession;
