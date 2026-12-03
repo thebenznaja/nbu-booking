@@ -357,7 +357,7 @@
       </form>
       <div class="d-flex align-items-center my-2 text-muted small"><hr class="flex-grow-1"><span class="mx-2" data-lang-key="orText">หรือ</span><hr class="flex-grow-1"></div>
       <button type="button" id="open-on-phone-btn" class="btn btn-outline-dark w-100 py-2 mb-2 d-none"><i class="bi bi-phone me-2"></i><span data-lang-key="openOnPhone">สแกน QR เพื่อใช้งานบนมือถือ</span></button>
-      <button type="button" id="qr-login-btn" class="btn btn-outline-primary w-100 py-2"><i class="bi bi-qr-code-scan me-2"></i><span data-lang-key="qrLogin">เข้าสู่ระบบด้วย QR Code (สแกนจากมือถือ)</span></button>
+      <button type="button" id="qr-login-btn" class="btn btn-outline-primary w-100 py-2"><i class="bi bi-pc-display me-2"></i><span data-lang-key="qrLogin">เข้าสู่ระบบคอมพิวเตอร์ด้วย QR Code</span></button>
 
       <div class="d-grid gap-2 my-3">
         <a href="#" id="show-status-table" class="btn btn-outline-success"><i class="bi bi-calendar-check me-2"></i><span data-lang-key="viewStatusAndBook">ดูสถานะและจองห้อง</span></a>
@@ -1047,7 +1047,7 @@
       viewStatusAndBook: 'ดูสถานะและจองห้อง',
       register: 'สมัครสมาชิก',
       forgotPassword: 'ลืมรหัสผ่าน?',
-      qrLogin: 'เข้าสู่ระบบด้วย QR Code (สแกนจากมือถือ)',
+      qrLogin: 'เข้าสู่ระบบคอมพิวเตอร์ด้วย QR Code',
       qrLoginTitle: 'เข้าสู่ระบบด้วย QR Code',
       orText: 'หรือ',
       openOnPhone: 'สแกน QR เพื่อใช้งานบนมือถือ',
@@ -1192,7 +1192,7 @@
       viewStatusAndBook: 'View Status & Book a Room',
       register: 'Register',
       forgotPassword: 'Forgot Password?',
-      qrLogin: 'Sign in with QR code (scan with phone)',
+      qrLogin: 'Sign in to this computer with QR code',
       qrLoginTitle: 'Sign in with QR code',
       orText: 'or',
       openOnPhone: 'Scan QR to use on your phone',
@@ -3378,6 +3378,12 @@
       const f = type.replace('admin', '').split('').filter(Boolean);
       return f.length ? f : null;
     }
+    // ตั้งค่า "ทุกห้อง" ได้เมื่อเป็น admin รวม หรือ admin ที่ดูแลครบทุกชั้นที่มีห้อง (เช่น Admin ชั้น 1,2,3)
+    function canEditAll() {
+      const scope = myScope();
+      if (!scope) return true;
+      return (BW && BW.roomList || []).every(r => !r.floor || scope.includes(String(r.floor)));
+    }
 
     function injectUi() {
       if (document.getElementById('booking-window-btn')) return;
@@ -3433,7 +3439,7 @@
       const body = document.getElementById('bw-body');
       if (!body || !BW) return;
       const scope = myScope();
-      const full = !scope;
+      const full = canEditAll();
       const rooms = (BW.roomList || []).slice().sort((a, b) => String(a.floor).localeCompare(String(b.floor), undefined, { numeric: true }) || a.name.localeCompare(b.name, undefined, { numeric: true }));
       const byFloor = {};
       rooms.forEach(r => { (byFloor[r.floor || '-'] = byFloor[r.floor || '-'] || []).push(r); });
@@ -3457,7 +3463,7 @@
             <span>น.</span>
             <span class="badge" id="bw-all-status"></span>
           </div>
-          ${full ? '' : '<div class="small text-muted mt-1">การตั้งค่าทุกห้องแก้ได้เฉพาะ admin รวม</div>'}
+          ${full ? '' : '<div class="small text-muted mt-1">การตั้งค่าทุกห้องแก้ได้เฉพาะ admin ที่ดูแลทุกชั้น</div>'}
         </div></div>
         <h6 class="fw-bold">กำหนดเฉพาะห้อง <small class="text-muted fw-normal">(ห้องที่กำหนดเองจะใช้เวลาของห้องนั้นแทนค่าทุกห้อง)</small></h6>
         ${Object.keys(byFloor).map(f => `
@@ -3483,7 +3489,7 @@
       const scope = myScope();
       const allOn = document.getElementById('bw-all-enabled');
       if (!allOn) return;
-      ['bw-all-start', 'bw-all-end'].forEach(id => { document.getElementById(id).disabled = !!scope || !allOn.checked; });
+      ['bw-all-start', 'bw-all-end'].forEach(id => { document.getElementById(id).disabled = !canEditAll() || !allOn.checked; });
       document.querySelectorAll('#bw-body tr[data-room]').forEach(tr => {
         const sel = tr.querySelector('.bw-mode');
         tr.querySelectorAll('.bw-start, .bw-end').forEach(i => { i.disabled = sel.disabled || sel.value !== 'custom'; });
@@ -3522,7 +3528,7 @@
       const scope = myScope();
       const cfg = readForm();
       const payload = { rooms: {} };
-      if (!scope) payload.all = cfg.all;
+      if (canEditAll()) payload.all = cfg.all;
       document.querySelectorAll('#bw-body tr[data-room]').forEach(tr => {
         if (tr.querySelector('.bw-mode').disabled) return;
         const room = tr.dataset.room;
