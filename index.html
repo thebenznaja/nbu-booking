@@ -86,6 +86,7 @@
         maxNote: 'จองได้ครั้งละไม่เกิน {d} · เวลาสิ้นสุดคำนวณให้อัตโนมัติ (แก้ไขได้)', errEndBeforeStart: 'เวลาสิ้นสุดต้องอยู่หลังเวลาเริ่ม',
         errTooLong: 'จองได้ครั้งละไม่เกิน {d}', errOutsideSlot: 'ช่วงเวลานี้ไม่ว่าง (เวลาว่าง: {slots})', errPast: 'เวลาเริ่มผ่านไปแล้ว',
         h2: '2 ชั่วโมง', h230: '2 ชั่วโมง 30 นาที', loadingSlots: 'กำลังโหลดเวลาว่าง...',
+        windowClosedTitle: 'ยังไม่เปิดให้จอง', windowClosedText: 'เวลานี้ยังไม่สามารถทำการจองห้องได้ กรุณาจองในเวลา {s} - {e} น.',
         loggedInAs: 'เข้าสู่ระบบในชื่อ', logoutHere: 'ออกจากระบบบนเครื่องนี้', connectionError: 'เชื่อมต่อไม่สำเร็จ กรุณาลองใหม่'
       },
       zh: {
@@ -113,6 +114,7 @@
         maxNote: '每次最多可预约 {d} · 结束时间自动计算（可修改）', errEndBeforeStart: '结束时间必须晚于开始时间',
         errTooLong: '每次最多可预约 {d}', errOutsideSlot: '该时间段不可用（空闲时间：{slots}）', errPast: '开始时间已过',
         h2: '2 小时', h230: '2 小时 30 分钟', loadingSlots: '正在加载空闲时间...',
+        windowClosedTitle: '尚未开放预约', windowClosedText: '当前时间无法预约房间，请在 {s} - {e} 之间预约',
         loggedInAs: '当前登录', logoutHere: '在此设备上退出登录', connectionError: '连接失败，请重试'
       },
       en: {
@@ -140,6 +142,7 @@
         maxNote: 'Up to {d} per booking · end time is set automatically (you can change it)', errEndBeforeStart: 'End time must be after start time',
         errTooLong: 'Maximum booking length is {d}', errOutsideSlot: 'This time is not available (available: {slots})', errPast: 'Start time has already passed',
         h2: '2 hours', h230: '2 h 30 min', loadingSlots: 'Loading available times...',
+        windowClosedTitle: 'Booking is not open yet', windowClosedText: 'Booking is not available at this time. Please book between {s} - {e}.',
         loggedInAs: 'Signed in as', logoutHere: 'Sign out on this device', connectionError: 'Connection failed, please try again'
       }
     };
@@ -343,6 +346,19 @@
       if (!info || info.status !== 'success') return showResult(false, t('connectionError'), '');
       const room = (info.rooms || []).find(r => r === b.room) || (info.rooms || []).find(r => r.replace(/\s+/g, ' ').trim().toLowerCase() === b.room.replace(/\s+/g, ' ').trim().toLowerCase());
       if (!room) return showResult(false, t('roomNotFoundTitle'), esc(t('roomNotFoundText')));
+      // ⏰ เวลาเปิดรับการจอง (ตั้งโดย admin): นอกเวลาแจ้งเตือนก่อน (server ตรวจซ้ำตอนจอง)
+      try {
+        const bwRes = await api('get_booking_windows');
+        const bw = bwRes && bwRes.status === 'success' ? bwRes.data : null;
+        const w = bw ? ((bw.rooms || {})[room] || (bw.all && bw.all.enabled ? bw.all : null)) : null;
+        if (w) {
+          const tm = s => { const m = /^(\d{1,2}):(\d{2})$/.exec(s || ''); return m ? +m[1] * 60 + +m[2] : 0; };
+          const d = new Date(Date.now() + 7 * 3600e3), n = d.getUTCHours() * 60 + d.getUTCMinutes();
+          const s = tm(w.start), e = tm(w.end);
+          const open = s <= e ? (n >= s && n < e) : (n >= s || n < e);
+          if (!open) return showResult(false, t('windowClosedTitle'), esc(t('windowClosedText', { s: w.start, e: w.end })));
+        }
+      } catch (e) {}
       const purposes = (info.purposes || {})[room] || []; // ตัวเลือกวัตถุประสงค์ของห้องนี้ (ตรงกับหน้าจองบนคอม)
 
       // ช่วงเวลาว่างของห้องในวันนั้น + เวลาจองสูงสุด (กฎเดียวกับหน้าคอม/server)

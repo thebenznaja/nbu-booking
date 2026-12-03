@@ -3315,5 +3315,235 @@
         }).catch(function () {});
     })();
   </script>
+<script>
+  // =====================================================================
+  // ⏰ เวลาเปิดรับการจอง
+  //  - หน้า admin: ปุ่ม "เวลาเปิดจอง" + หน้าต่างตั้งค่า (ทุกห้อง / เฉพาะห้อง)
+  //  - หน้า login / user: กดปุ่มจองนอกเวลา → ขึ้นข้อความเตือน (server ตรวจซ้ำเสมอ)
+  // ใช้ได้ทั้งบน Apps Script และ GitHub (ต้องมี secureRun จากไฟล์ JavaScript หลักของหน้า)
+  // =====================================================================
+  (function () {
+    if (typeof secureRun === 'undefined') return;
+    let BW = null;
+
+    const toMin = s => { const m = /^(\d{1,2}):(\d{2})$/.exec(s || ''); return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null; };
+    const nowMin = () => { const d = new Date(Date.now() + 7 * 3600e3); return d.getUTCHours() * 60 + d.getUTCMinutes(); }; // เวลาไทย
+    const isOpen = w => { const n = nowMin(), s = toMin(w.start), e = toMin(w.end); return s <= e ? (n >= s && n < e) : (n >= s || n < e); };
+    const effective = (room, cfg) => {
+      cfg = cfg || BW;
+      if (!cfg) return null;
+      const own = cfg.rooms && cfg.rooms[room];
+      if (own) return own;
+      return cfg.all && cfg.all.enabled ? cfg.all : null;
+    };
+    const lang = () => (typeof currentLang !== 'undefined' && currentLang === 'en') ? 'en' : 'th';
+    const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    function load(cb) {
+      secureRun.withSuccessHandler(d => { if (d && d.all) BW = d; if (cb) cb(); })
+        .withFailureHandler(() => { if (cb) cb(); })
+        .getBookingWindows();
+    }
+
+    const isAdminPage = !!document.getElementById('adminTabContent');
+
+    // ------------------------- หน้า login / user -------------------------
+    if (!isAdminPage) {
+      document.addEventListener('click', function (e) {
+        const btn = e.target.closest('.book-from-status-slot-btn, .book-special-room-btn, .login-book-slot-btn, .available-slot');
+        if (!btn) return;
+        const room = btn.dataset.roomName || btn.dataset.room || '';
+        const w = effective(room);
+        if (!w || isOpen(w)) return;
+        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+        const en = lang() === 'en';
+        Swal.fire({
+          icon: 'warning',
+          title: en ? 'Booking is not open yet' : 'ยังไม่เปิดให้จอง',
+          text: en ? `Booking is not available at this time. Please book between ${w.start} - ${w.end}.`
+                   : `เวลานี้ยังไม่สามารถทำการจองห้องได้ กรุณาจองในเวลา ${w.start} - ${w.end} น.`,
+          confirmButtonText: en ? 'OK' : 'ตกลง'
+        });
+      }, true);
+      document.addEventListener('DOMContentLoaded', () => load());
+      if (document.readyState !== 'loading') load();
+      setInterval(() => { if (!document.hidden) load(); }, 300000); // อัปเดตค่าตั้งทุก 5 นาที
+      return;
+    }
+
+    // ------------------------- หน้า admin -------------------------
+    function myScope() { // null = ทุกชั้น
+      const type = (typeof currentUserType === 'string' ? currentUserType : '') || '';
+      if (!type || type === 'admin') return null;
+      const f = type.replace('admin', '').split('').filter(Boolean);
+      return f.length ? f : null;
+    }
+
+    function injectUi() {
+      if (document.getElementById('booking-window-btn')) return;
+      const btn = document.createElement('button');
+      btn.id = 'booking-window-btn';
+      btn.type = 'button';
+      btn.className = 'btn btn-outline-warning btn-sm mt-2';
+      btn.innerHTML = '<i class="bi bi-alarm"></i> เวลาเปิดจอง <span id="booking-window-badge" class="badge bg-secondary ms-1">...</span>';
+      const anchor = document.getElementById('automation-btn') || document.getElementById('refresh-dashboard-btn');
+      if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(btn, anchor.nextSibling);
+      else { btn.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:1050'; document.body.appendChild(btn); }
+
+      const modal = document.createElement('div');
+      modal.className = 'modal fade'; modal.id = 'bookingWindowModal'; modal.tabIndex = -1;
+      modal.innerHTML = `
+        <div class="modal-dialog modal-lg modal-dialog-scrollable"><div class="modal-content">
+          <div class="modal-header">
+            <h5 class="modal-title"><i class="bi bi-alarm"></i> เวลาเปิดรับการจองห้อง</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+          </div>
+          <div class="modal-body" id="bw-body"><div class="text-center p-4"><div class="spinner-border text-primary"></div></div></div>
+          <div class="modal-footer">
+            <span class="me-auto small text-muted" id="bw-updated"></span>
+            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ปิด</button>
+            <button type="button" class="btn btn-primary" id="bw-save"><i class="bi bi-save"></i> บันทึก</button>
+          </div>
+        </div></div>`;
+      document.body.appendChild(modal);
+      btn.addEventListener('click', () => {
+        // แสดงตัวโหลดก่อน แล้ววาดครั้งเดียวเมื่อได้ค่าล่าสุด (กันค่าที่ admin กำลังแก้ถูกวาดทับ)
+        document.getElementById('bw-body').innerHTML = '<div class="text-center p-4"><div class="spinner-border text-primary"></div></div>';
+        document.getElementById('bw-save').disabled = true;
+        bootstrap.Modal.getOrCreateInstance(modal).show();
+        load(() => { render(); document.getElementById('bw-save').disabled = !BW; });
+      });
+      modal.addEventListener('change', e => { if (e.target.matches('.bw-mode, #bw-all-enabled')) syncDisabled(); preview(); });
+      modal.addEventListener('input', preview);
+      document.getElementById('bw-save').addEventListener('click', save);
+      load(updateBadge);
+      setInterval(() => { if (!document.hidden) load(updateBadge); }, 60000);
+    }
+
+    function updateBadge() {
+      const b = document.getElementById('booking-window-badge');
+      if (!b || !BW) return;
+      const customCount = Object.keys(BW.rooms || {}).length;
+      if (BW.all.enabled) { b.textContent = `${BW.all.start}-${BW.all.end}${customCount ? ' +' + customCount : ''}`; b.className = 'badge ms-1 ' + (isOpen(BW.all) ? 'bg-success' : 'bg-danger'); }
+      else if (customCount) { b.textContent = `${customCount} ห้อง`; b.className = 'badge bg-info ms-1'; }
+      else { b.textContent = 'ไม่จำกัด'; b.className = 'badge bg-secondary ms-1'; }
+    }
+
+    function render() {
+      const body = document.getElementById('bw-body');
+      if (!body || !BW) return;
+      const scope = myScope();
+      const full = !scope;
+      const rooms = (BW.roomList || []).slice().sort((a, b) => String(a.floor).localeCompare(String(b.floor), undefined, { numeric: true }) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+      const byFloor = {};
+      rooms.forEach(r => { (byFloor[r.floor || '-'] = byFloor[r.floor || '-'] || []).push(r); });
+      const can = r => full || scope.includes(String(r.floor));
+      body.innerHTML = `
+        <div class="alert alert-light border small mb-3">
+          กำหนดช่วงเวลาที่ผู้ใช้ <b>ส่งคำขอจอง</b> ได้ (เวลาไทย, ใช้ทุกวัน) นอกช่วงเวลานี้ผู้ใช้จะเห็นข้อความ
+          <i>"เวลานี้ยังไม่สามารถทำการจองห้องได้ กรุณาจองในเวลา ..."</i> และระบบจะไม่รับการจอง (การจองโดย admin ไม่ถูกจำกัด)
+          <div class="mt-1">เวลาปัจจุบัน: <b id="bw-now"></b></div>
+        </div>
+        <div class="card mb-3 ${full ? '' : 'opacity-75'}"><div class="card-body">
+          <div class="form-check form-switch mb-2">
+            <input class="form-check-input" type="checkbox" role="switch" id="bw-all-enabled" ${BW.all.enabled ? 'checked' : ''} ${full ? '' : 'disabled'}>
+            <label class="form-check-label fw-bold" for="bw-all-enabled">จำกัดเวลาเปิดรับจอง <u>ทุกห้อง</u></label>
+          </div>
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <span>เปิดรับจองเวลา</span>
+            <input type="time" class="form-control form-control-sm" style="width:auto" id="bw-all-start" value="${esc(BW.all.start)}" step="300" ${full ? '' : 'disabled'}>
+            <span>ถึง</span>
+            <input type="time" class="form-control form-control-sm" style="width:auto" id="bw-all-end" value="${esc(BW.all.end)}" step="300" ${full ? '' : 'disabled'}>
+            <span>น.</span>
+            <span class="badge" id="bw-all-status"></span>
+          </div>
+          ${full ? '' : '<div class="small text-muted mt-1">การตั้งค่าทุกห้องแก้ได้เฉพาะ admin รวม</div>'}
+        </div></div>
+        <h6 class="fw-bold">กำหนดเฉพาะห้อง <small class="text-muted fw-normal">(ห้องที่กำหนดเองจะใช้เวลาของห้องนั้นแทนค่าทุกห้อง)</small></h6>
+        ${Object.keys(byFloor).map(f => `
+          <div class="table-responsive mb-2"><table class="table table-sm align-middle mb-0">
+            <thead class="table-light"><tr><th colspan="4">ชั้น ${esc(f)}</th></tr></thead>
+            <tbody>${byFloor[f].map(r => {
+              const own = BW.rooms[r.name];
+              const dis = can(r) ? '' : 'disabled';
+              return `<tr data-room="${esc(r.name)}">
+                <td style="min-width:140px">${esc(r.name)}</td>
+                <td><select class="form-select form-select-sm bw-mode" ${dis}>
+                  <option value="default" ${own ? '' : 'selected'}>ใช้ตามทุกห้อง</option>
+                  <option value="custom" ${own ? 'selected' : ''}>กำหนดเอง</option></select></td>
+                <td class="text-nowrap"><input type="time" class="form-control form-control-sm d-inline-block bw-start" style="width:auto" step="300" value="${esc(own ? own.start : BW.all.start)}" ${dis}>
+                  – <input type="time" class="form-control form-control-sm d-inline-block bw-end" style="width:auto" step="300" value="${esc(own ? own.end : BW.all.end)}" ${dis}></td>
+                <td class="text-nowrap"><span class="badge bw-status"></span></td></tr>`;
+            }).join('')}</tbody></table></div>`).join('') || '<div class="text-muted">ไม่พบรายชื่อห้อง</div>'}`;
+      document.getElementById('bw-updated').textContent = BW.updatedBy ? `แก้ไขล่าสุดโดย ${BW.updatedBy}` : '';
+      syncDisabled(); preview();
+    }
+
+    function syncDisabled() {
+      const scope = myScope();
+      const allOn = document.getElementById('bw-all-enabled');
+      if (!allOn) return;
+      ['bw-all-start', 'bw-all-end'].forEach(id => { document.getElementById(id).disabled = !!scope || !allOn.checked; });
+      document.querySelectorAll('#bw-body tr[data-room]').forEach(tr => {
+        const sel = tr.querySelector('.bw-mode');
+        tr.querySelectorAll('.bw-start, .bw-end').forEach(i => { i.disabled = sel.disabled || sel.value !== 'custom'; });
+      });
+    }
+
+    function readForm() {
+      const allOn = document.getElementById('bw-all-enabled').checked;
+      const cfg = { all: { enabled: allOn, start: document.getElementById('bw-all-start').value, end: document.getElementById('bw-all-end').value }, rooms: {} };
+      document.querySelectorAll('#bw-body tr[data-room]').forEach(tr => {
+        if (tr.querySelector('.bw-mode').value === 'custom') cfg.rooms[tr.dataset.room] = { mode: 'custom', start: tr.querySelector('.bw-start').value, end: tr.querySelector('.bw-end').value };
+      });
+      return cfg;
+    }
+
+    function badge(el, w) {
+      if (!el) return;
+      const keep = el.classList.contains('bw-status') ? ' bw-status' : ''; // คง class ไว้ให้หาเจอตอนอัปเดตครั้งถัดไป
+      if (!w) { el.className = 'badge bg-secondary' + keep; el.textContent = 'ไม่จำกัดเวลา'; return; }
+      if (!w.start || !w.end || w.start === w.end) { el.className = 'badge bg-warning text-dark' + keep; el.textContent = 'เวลาไม่ถูกต้อง'; return; }
+      const open = isOpen(w);
+      el.className = 'badge ' + (open ? 'bg-success' : 'bg-danger') + keep;
+      el.textContent = open ? 'เปิดรับจองตอนนี้' : 'ปิดรับจองตอนนี้';
+    }
+
+    function preview() {
+      if (!document.getElementById('bw-all-enabled')) return;
+      const cfg = readForm();
+      const d = new Date(Date.now() + 7 * 3600e3);
+      document.getElementById('bw-now').textContent = `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} น.`;
+      badge(document.getElementById('bw-all-status'), cfg.all.enabled ? cfg.all : null);
+      document.querySelectorAll('#bw-body tr[data-room]').forEach(tr => badge(tr.querySelector('.bw-status'), effective(tr.dataset.room, cfg)));
+    }
+
+    function save() {
+      const scope = myScope();
+      const cfg = readForm();
+      const payload = { rooms: {} };
+      if (!scope) payload.all = cfg.all;
+      document.querySelectorAll('#bw-body tr[data-room]').forEach(tr => {
+        if (tr.querySelector('.bw-mode').disabled) return;
+        const room = tr.dataset.room;
+        payload.rooms[room] = cfg.rooms[room] || { mode: 'default' };
+      });
+      const btn = document.getElementById('bw-save');
+      btn.disabled = true;
+      secureRun.withSuccessHandler(res => {
+        btn.disabled = false;
+        if (res && res.data) { BW = res.data; render(); updateBadge(); }
+        const ok = res && res.status === 'success';
+        if (typeof showNotification === 'function') showNotification(res ? res.message : 'บันทึกไม่สำเร็จ', ok ? 'success' : 'error');
+      }).withFailureHandler(err => {
+        btn.disabled = false;
+        if (typeof showNotification === 'function') showNotification('บันทึกไม่สำเร็จ: ' + err.message, 'error');
+      }).updateBookingWindows(payload);
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectUi); else injectUi();
+  })();
+</script>
+
 </body>
 </html>
