@@ -3339,10 +3339,30 @@
     const lang = () => (typeof currentLang !== 'undefined' && currentLang === 'en') ? 'en' : 'th';
     const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+    // cb(err): err = ข้อความผิดพลาด (ว่าง = สำเร็จ) — ไม่ปล่อยให้หมุนค้างเมื่อ server ตอบ error หรือไม่ตอบ
     function load(cb) {
-      secureRun.withSuccessHandler(d => { if (d && d.all) BW = d; if (cb) cb(); })
-        .withFailureHandler(() => { if (cb) cb(); })
-        .getBookingWindows();
+      let done = false;
+      const fin = err => { if (done) return; done = true; if (err) console.warn('[BookingWindow]', err); if (cb) cb(err || ''); };
+      setTimeout(() => fin('server ไม่ตอบกลับภายใน 30 วินาที'), 30000);
+      try {
+        secureRun.withSuccessHandler(d => {
+          if (d && d.all) { BW = d; fin(''); }
+          else fin('server ตอบกลับข้อมูลไม่ถูกต้อง: ' + String(JSON.stringify(d)).slice(0, 200));
+        }).withFailureHandler(e => fin((e && e.message) || String(e))).getBookingWindows();
+      } catch (e) { fin(e.message); }
+    }
+
+    function showLoadError(err) {
+      const body = document.getElementById('bw-body');
+      if (!body) return;
+      const missing = /ไม่อนุญาตให้เรียกฟังก์ชันนี้|getBookingWindows|is not a function|not defined/.test(err);
+      body.innerHTML = `
+        <div class="alert alert-danger mb-2"><b>โหลดค่าตั้งเวลาไม่สำเร็จ</b><br><code class="small">${esc(err)}</code></div>
+        <div class="small text-muted mb-3">${missing
+          ? 'Code.gs ที่ deploy อยู่ยังไม่มีส่วน "เวลาเปิดรับการจอง" — วาง Code.gs ฉบับล่าสุด แล้ว Deploy → Manage deployments → ✏️ → New version'
+          : 'ลองกดโหลดใหม่ ถ้ายังไม่ได้ ให้รันฟังก์ชัน checkBookingWindowSetup ใน Apps Script แล้วดูผลใน Execution log'}</div>
+        <button type="button" class="btn btn-outline-primary btn-sm" id="bw-retry"><i class="bi bi-arrow-clockwise"></i> โหลดใหม่</button>`;
+      document.getElementById('bw-retry').onclick = () => document.getElementById('booking-window-btn').click();
     }
 
     const isAdminPage = !!document.getElementById('adminTabContent');
@@ -3417,7 +3437,10 @@
         document.getElementById('bw-body').innerHTML = '<div class="text-center p-4"><div class="spinner-border text-primary"></div></div>';
         document.getElementById('bw-save').disabled = true;
         bootstrap.Modal.getOrCreateInstance(modal).show();
-        load(() => { render(); document.getElementById('bw-save').disabled = !BW; });
+        load(err => {
+          if (err) { showLoadError(err); updateBadge(err); document.getElementById('bw-save').disabled = true; return; }
+          render(); document.getElementById('bw-save').disabled = false;
+        });
       });
       modal.addEventListener('change', e => { if (e.target.matches('.bw-mode, #bw-all-enabled')) syncDisabled(); preview(); });
       modal.addEventListener('input', preview);
@@ -3426,9 +3449,12 @@
       setInterval(() => { if (!document.hidden) load(updateBadge); }, 60000);
     }
 
-    function updateBadge() {
+    function updateBadge(err) {
       const b = document.getElementById('booking-window-badge');
-      if (!b || !BW) return;
+      if (!b) return;
+      if (err && !BW) { b.textContent = '⚠ โหลดไม่ได้'; b.className = 'badge bg-danger ms-1'; b.title = err; return; }
+      b.title = '';
+      if (!BW) return;
       const customCount = Object.keys(BW.rooms || {}).length;
       if (BW.all.enabled) { b.textContent = `${BW.all.start}-${BW.all.end}${customCount ? ' +' + customCount : ''}`; b.className = 'badge ms-1 ' + (isOpen(BW.all) ? 'bg-success' : 'bg-danger'); }
       else if (customCount) { b.textContent = `${customCount} ห้อง`; b.className = 'badge bg-info ms-1'; }
